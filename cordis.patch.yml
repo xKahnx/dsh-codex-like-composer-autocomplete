@@ -1,0 +1,16 @@
+# Bundle patch for @local/dsh-composer-autocomplete.
+#
+# One root-scope Host row. The Host half listens for session turn endings,
+# asks the helper model for a next-message suggestion and serves it over
+# same-origin HTTP routes; the Client half (client.js) renders the toggle
+# button and the ghost text in the composer.
+- insert:
+    - id: composer-autocomplete
+      name: '@local/dsh-composer-autocomplete'
+      config:
+        provider: deepseek-account
+        model: deepseek-flash
+        maxOutputTokens: 320
+        maxSuggestionChars: 120
+        maxInputChars: 3600
+        timeoutMs: 25000

@@ -1,0 +1,8 @@
+# local profile backups made while installing the link bundle
+_profile-backup-*/
+
+node_modules/
+*.log
+*.tgz
+.DS_Store
+Thumbs.db

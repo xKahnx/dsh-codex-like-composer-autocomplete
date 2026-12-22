@@ -1,0 +1,493 @@
+/**
+ * Client half of @local/dsh-composer-autocomplete.
+ *
+ * 1. conversation.input.left: a toolbar toggle button (persisted in
+ *    localStorage, default OFF). While ON it polls the Host half for the
+ *    current session's suggestion (the GET also refreshes presence).
+ * 2. conversation.input.placeholder: while a ready suggestion exists for a
+ *    session, a chain entry bound to that session renders the suggestion as
+ *    ghost text in the empty built-in composer. The entry is registered only
+ *    while a suggestion exists, so with no suggestion the built-in prompt
+ *    still shows.
+ * 3. Tab accepts the visible suggestion through the public inputActions
+ *    setDraft (editable draft, never auto-sent). Accepting does not destroy
+ *    the suggestion: it stays alive for this round, so clearing the draft
+ *    before sending brings the ghost back. Esc explicitly dismisses it; a new
+ *    turn/start (or turning the toggle off) ends it too.
+ *
+ * Zero runtime imports except `react` from the browser module table.
+ */
+window.__ModuleLoader__.load({
+  id: '@local/dsh-composer-autocomplete',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+    const useSyncExternalStore = React.useSyncExternalStore
+    const { useEffect, useRef, useCallback } = React
+
+    const API = '/composer-autocomplete'
+    const ENABLED_KEY = 'dsh-composer-autocomplete:enabled'
+    const PREFS_KEY = 'dsh-composer-autocomplete:prefs'
+    const NS = 'composer-autocomplete'
+
+    const ZH = {
+      toggleLabel: '自动补全',
+      toggleOffTitle: '自动补全：关（点击开启；开启后每轮回复结束或打开一个历史会话时会额外调用一次模型预测下一句）',
+      toggleOnTitle: '自动补全：开（空输入框里的灰色字就是建议；每个会话各自保留自己的建议；Tab 采纳，Esc 忽略；草稿删空会重现，发送或新一轮后才作废；点击关闭）',
+      toggleOnAria: '自动补全已开启，点击关闭',
+      toggleOffAria: '自动补全已关闭，点击开启',
+      settingsNav: '自动补全',
+      settingsTitle: '自动补全',
+      settingsGroup: '个性化',
+      settingsEnableLabel: '启用自动补全',
+      settingsEnableDesc: '与输入框工具栏里的 ✨ 按钮是同一个开关。开启后，每轮助手回复结束以及首次打开一个历史会话（包括重启后）时，会额外调用一次模型预测下一句；每个会话的预测互相独立。',
+      settingsEscLabel: '按 Esc 忽略建议',
+      settingsEscDesc: '开启：灰字显示时按 Esc 立即销毁本轮建议，下一轮才重新预测。关闭：Esc 不处理自动补全，建议只在本轮发送消息或关闭开关时失效（更接近 Codex 的行为）。',
+      settingsNote: '设置即时生效，保存在当前浏览器的本地存储里。',
+      switchOn: '已开启',
+      switchOff: '已关闭',
+    }
+    const EN = {
+      toggleLabel: 'Autocomplete',
+      toggleOffTitle: 'Autocomplete: off (click to enable; a finished reply or opening a past session makes one extra helper-model call to predict your next message)',
+      toggleOnTitle: 'Autocomplete: on (grey text in the empty composer is the suggestion; each session keeps its own suggestion; Tab accepts, Esc dismisses; clearing the draft brings it back; it ends on send/next turn; click to turn off)',
+      toggleOnAria: 'Autocomplete is on, click to turn off',
+      toggleOffAria: 'Autocomplete is off, click to turn on',
+      settingsNav: 'Autocomplete',
+      settingsTitle: 'Autocomplete',
+      settingsGroup: 'Personalization',
+      settingsEnableLabel: 'Enable autocomplete',
+      settingsEnableDesc: 'The same switch as the ✨ button in the composer toolbar. When on, a finished assistant reply, or the first time you open a past session (also after a restart), makes one extra helper-model call to predict your next message. Each session keeps its own prediction.',
+      settingsEscLabel: 'Esc dismisses the suggestion',
+      settingsEscDesc: 'On: pressing Esc while the ghost suggestion is visible immediately discards it for this round. Off: Esc is left alone; the suggestion only ends when this turn is sent or the toggle is turned off (closer to Codex).',
+      settingsNote: 'Changes apply immediately and are stored in this browser’s local storage.',
+      switchOn: 'On',
+      switchOff: 'Off',
+    }
+
+    const CSS = `
+.dsh-ca-toggle{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;opacity:.82;transition:background-color .12s ease,color .12s ease,opacity .12s ease}
+.dsh-ca-toggle:hover{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);opacity:1}
+.dsh-ca-toggle:active{background:var(--dsw-alias-bg-layer-1)}
+.dsh-ca-toggle:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.dsh-ca-toggle[data-on="1"]{color:var(--dsw-alias-brand-primary);opacity:1}
+.dsh-ca-toggle[data-on="1"]:hover{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-brand-primary)}
+.dsh-ca-ghost{color:var(--dsw-alias-label-secondary);opacity:.66}
+.dsh-ca-switch:hover .dsh-ca-switch-track{filter:brightness(1.08)}
+.dsh-ca-switch:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#4d6bfe);outline-offset:3px;border-radius:8px}
+`
+
+    function IconSparkles() {
+      return h('svg', {
+        viewBox: '0 0 24 24', width: 17, height: 17, 'aria-hidden': true,
+        fill: 'none', stroke: 'currentColor', strokeWidth: 1.7,
+        strokeLinecap: 'round', strokeLinejoin: 'round', style: { display: 'block' },
+      },
+        h('path', { d: 'M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z' }),
+        h('path', { d: 'M20 3v4' }), h('path', { d: 'M22 5h-4' }),
+        h('path', { d: 'M4 17v2' }), h('path', { d: 'M5 18H3' }),
+      )
+    }
+
+    // ---- shared client state -------------------------------------------------
+
+    function readEnabled() {
+      try { return window.localStorage.getItem(ENABLED_KEY) === '1' } catch { return false }
+    }
+
+    let enabled = readEnabled()
+    let sugRevision = 0
+    function loadPrefs() {
+      const fallback = { escDismiss: true }
+      try {
+        const raw = window.localStorage.getItem(PREFS_KEY)
+        if (!raw) return fallback
+        const parsed = JSON.parse(raw)
+        return { escDismiss: typeof parsed?.escDismiss === 'boolean' ? parsed.escDismiss : true }
+      } catch { return fallback }
+    }
+    let prefs = loadPrefs()
+    let prefsRevision = 0
+    const enabledListeners = new Set()
+    const sugListeners = new Set()
+    const prefsListeners = new Set()
+    const suggestions = new Map()      // sessionId -> { id, text }
+    const ghostRegistrations = new Map() // sessionId -> disposer from ctx.slots.register
+    const ghostDom = new Map()         // sessionId -> { root, actions }
+    const runtime = { ctx: null }
+
+    function subscribeEnabled(fn) { enabledListeners.add(fn); return () => enabledListeners.delete(fn) }
+    function subscribeSug(fn) { sugListeners.add(fn); return () => sugListeners.delete(fn) }
+    function subscribePrefs(fn) { prefsListeners.add(fn); return () => prefsListeners.delete(fn) }
+    function notifyEnabled() { for (const fn of [...enabledListeners]) { try { fn() } catch { /* ignore */ } } }
+    function notifySug() { sugRevision += 1; for (const fn of [...sugListeners]) { try { fn() } catch { /* ignore */ } } }
+    function notifyPrefs() { prefsRevision += 1; for (const fn of [...prefsListeners]) { try { fn() } catch { /* ignore */ } } }
+    function useEnabled() { return useSyncExternalStore(subscribeEnabled, () => enabled) }
+    function useSugRevision() { return useSyncExternalStore(subscribeSug, () => sugRevision) }
+    function usePrefs() { return useSyncExternalStore(subscribePrefs, () => prefs) }
+
+    function setPref(key, value) {
+      if (prefs[key] === value) return
+      prefs = { ...prefs, [key]: value }
+      try { window.localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)) } catch { /* ignore */ }
+      notifyPrefs()
+    }
+
+    function warn(...args) { try { console.warn('[composer-autocomplete]', ...args) } catch { /* ignore */ } }
+
+    function pushEnabledState(value) {
+      try {
+        fetch(API + '/state', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: Boolean(value) }),
+        }).catch(() => {})
+      } catch { /* ignore */ }
+    }
+
+    function disposeGhost(sid) {
+      const dispose = ghostRegistrations.get(sid)
+      if (!dispose) return
+      ghostRegistrations.delete(sid)
+      try { dispose() } catch { /* ignore */ }
+    }
+
+    function ensureGhost(sid) {
+      const ctx = runtime.ctx
+      if (!ctx || ghostRegistrations.has(sid)) return
+      if (!suggestions.has(sid)) return
+      // A pure selector bound to this exact session: other sessions keep the
+      // built-in placeholder. The entry is registered only while needed.
+      const select = (owner) => (owner && owner.sessionId === sid ? { sessionId: sid } : null)
+      try {
+        const dispose = ctx.slots.register({ name: 'conversation.input.placeholder', priority: -10, select }, GhostText)
+        ghostRegistrations.set(sid, dispose)
+      } catch (error) {
+        warn('placeholder registration failed', error)
+      }
+    }
+
+    function updateSuggestion(sid, next) {
+      if (!sid || !enabled) return
+      const prev = suggestions.get(sid)
+      if (next && typeof next.text === 'string' && next.text.trim()) {
+        if (prev && prev.id === next.id && prev.text === next.text) return
+        suggestions.set(sid, { id: next.id, text: next.text })
+        ensureGhost(sid)
+      } else {
+        if (!prev) return
+        suggestions.delete(sid)
+        disposeGhost(sid)
+      }
+      notifySug()
+    }
+
+    function clearLocalSuggestions() {
+      if (suggestions.size === 0) return
+      for (const sid of [...suggestions.keys()]) {
+        suggestions.delete(sid)
+        disposeGhost(sid)
+      }
+      ghostDom.clear()
+      notifySug()
+    }
+
+    function setEnabled(next) {
+      const value = Boolean(next)
+      if (value === enabled) return
+      enabled = value
+      try { window.localStorage.setItem(ENABLED_KEY, enabled ? '1' : '0') } catch { /* ignore */ }
+      if (!enabled) clearLocalSuggestions()
+      notifyEnabled()
+      pushEnabledState(enabled)
+    }
+
+    function dismissSuggestion(sid) {
+      const current = suggestions.get(sid)
+      updateSuggestion(sid, null)
+      try {
+        fetch(API + '/dismiss', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId: sid, id: current ? current.id : undefined }),
+          keepalive: true,
+        }).catch(() => {})
+      } catch { /* ignore */ }
+    }
+
+    function acceptSuggestion(sid) {
+      const current = suggestions.get(sid)
+      const dom = ghostDom.get(sid)
+      if (!current || !dom || !dom.actions) return false
+      try {
+        dom.actions.setDraft(current.text)
+      } catch (error) {
+        warn('setDraft failed', error)
+        return false
+      }
+      // Keep the suggestion alive for the rest of this round: typing only
+      // hides the ghost placeholder, and clearing the draft brings it back.
+      // It is destroyed by Esc, by the next turn/start, or by turning the
+      // toggle off — never by accepting it with Tab.
+      return true
+    }
+
+    // ---- ghost placeholder component ---------------------------------------
+
+    function GhostText(props) {
+      useSugRevision()
+      const sid = props.matched?.sessionId || props.sessionId
+      const entry = sid ? suggestions.get(sid) : null
+      const ref = useRef(null)
+
+      useEffect(() => {
+        if (!sid) return undefined
+        const el = ref.current
+        if (!el) return undefined
+        // The placeholder lives inside the editor's own wrapper. Find the
+        // nearest ancestor that also contains the editable surface; Tab only
+        // accepts while focus is inside that same composer.
+        let node = el
+        let root = null
+        for (let i = 0; i < 10 && node; i += 1) {
+          if (typeof node.querySelector === 'function' && node.querySelector('[contenteditable="true"], textarea')) { root = node; break }
+          node = node.parentElement
+        }
+        if (!root) return undefined
+        ghostDom.set(sid, { root, actions: props.inputActions })
+        return () => {
+          const cur = ghostDom.get(sid)
+          if (cur && cur.root === root) ghostDom.delete(sid)
+        }
+      }, [sid, props.inputActions])
+
+      if (!entry) return null
+      return h('span', { ref, className: 'dsh-ca-ghost' }, entry.text)
+    }
+
+    // ---- toolbar toggle button ---------------------------------------------
+
+    function makeToggle(t) {
+      return function ComposerAutocompleteToggle(props) {
+        const on = useEnabled()
+        const sid = props.sessionId
+        const title = on ? t('toggleOnTitle') : t('toggleOffTitle')
+
+        // Tell the Host our persisted state whenever the toggle or session changes.
+        useEffect(() => {
+          pushEnabledState(on)
+        }, [on, sid])
+
+        // Poll while ON: refreshes presence and syncs the Host's suggestion
+        // for this session into the shared store.
+        useEffect(() => {
+          if (!on || !sid) return undefined
+          let dead = false
+          let timer = null
+          let ctrl = null
+          const tick = async () => {
+            ctrl = new AbortController()
+            try {
+              const res = await fetch(API + '/suggestion?sessionId=' + encodeURIComponent(sid), { cache: 'no-store', signal: ctrl.signal })
+              if (!res.ok) throw new Error('HTTP ' + res.status)
+              const j = await res.json()
+              if (dead || !j || !j.ok) return
+              if (typeof j.enabled === 'boolean' && j.enabled !== enabled) pushEnabledState(enabled)
+              if (j.suggestion && typeof j.suggestion.text === 'string') updateSuggestion(sid, j.suggestion)
+              else updateSuggestion(sid, null)
+            } catch (error) {
+              if (error && error.name === 'AbortError') return
+            } finally {
+              if (!dead) timer = setTimeout(tick, 650)
+            }
+          }
+          tick()
+          return () => {
+            dead = true
+            if (timer) clearTimeout(timer)
+            if (ctrl) ctrl.abort()
+          }
+        }, [on, sid])
+
+        return h(React.Fragment, null,
+          h('style', { key: 'css' }, CSS),
+          h('button', {
+            key: 'button', type: 'button', className: 'dsh-ca-toggle',
+            'data-on': on ? '1' : undefined,
+            'aria-pressed': on,
+            'aria-label': on ? t('toggleOnAria') : t('toggleOffAria'),
+            title,
+            onClick: () => setEnabled(!enabled),
+          }, h(IconSparkles)),
+        )
+      }
+    }
+
+    // ---- settings page (Settings → 自动补全) --------------------------------
+
+    // Critical layout and switch visuals are inline so the switches stay
+    // visible even if a stylesheet rule or pseudo-element is not applied.
+    // Only theme tokens are used for colors, each with a plain fallback.
+    const SETTINGS_STYLE = {
+      page: { display: 'flex', flexDirection: 'column', gap: '20px', width: '100%', minWidth: 0, padding: '8px 0', color: 'var(--dsw-alias-label-primary, inherit)' },
+      title: { margin: '0 0 -4px', fontSize: '18px', lineHeight: '28px', fontWeight: 500 },
+      group: { display: 'flex', flexDirection: 'column', gap: '10px', minWidth: 0 },
+      groupTitle: { margin: 0, fontSize: '13px', lineHeight: '22px', fontWeight: 500, color: 'var(--dsw-alias-label-primary, inherit)' },
+      card: {
+        minWidth: 0, padding: '0 16px',
+        border: '0.5px solid var(--dsw-alias-settings-card-stroke, var(--dsw-alias-border-l2, rgba(128,128,128,.32)))',
+        borderRadius: 'var(--dsw-radius-xl, 12px)',
+        background: 'var(--dsw-alias-settings-card-fill, transparent)',
+      },
+      row: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '24px', padding: '14px 0' },
+      rowText: { display: 'flex', flexDirection: 'column', gap: '3px', minWidth: 0, flex: '1 1 auto' },
+      rowTitle: { fontSize: '13px', lineHeight: '20px', fontWeight: 500, color: 'var(--dsw-alias-label-primary, inherit)' },
+      rowDesc: { fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-label-secondary, inherit)' },
+      note: { margin: 0, fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-label-secondary, inherit)' },
+      switch: {
+        display: 'inline-flex', alignItems: 'center', gap: '8px', flex: 'none', margin: 0, padding: '4px 2px',
+        border: 0, background: 'transparent', color: 'var(--dsw-alias-label-secondary, inherit)',
+        font: 'inherit', fontSize: '12px', lineHeight: '16px', cursor: 'pointer',
+      },
+      track: { position: 'relative', display: 'inline-block', flex: 'none', width: '42px', height: '24px', borderRadius: '999px', transition: 'background-color .15s ease' },
+      thumb: { position: 'absolute', top: '3px', left: '3px', width: '18px', height: '18px', borderRadius: '50%', boxShadow: '0 1px 2px rgba(0,0,0,.3)', transition: 'transform .15s ease, background-color .15s ease' },
+      state: { minWidth: '3em', textAlign: 'left' },
+    }
+
+    function makeSettings(t) {
+      return function ComposerAutocompleteSettings() {
+        const on = useEnabled()
+        const current = usePrefs()
+        // A real, visible pill switch: track + thumb + state word, all as
+        // elements with inline styles so nothing depends on CSS pseudo-elements.
+        const switchButton = (checked, label, onClick) => h('button', {
+          type: 'button', role: 'switch', 'aria-checked': checked, 'aria-label': label + '：' + (checked ? t('switchOn') : t('switchOff')),
+          className: 'dsh-ca-switch', onClick, style: SETTINGS_STYLE.switch,
+        },
+          h('span', {
+            key: 'track', className: 'dsh-ca-switch-track', 'aria-hidden': true,
+            style: {
+              ...SETTINGS_STYLE.track,
+              background: checked ? 'var(--dsw-alias-brand-primary, #4d6bfe)' : 'rgba(128,128,128,.42)',
+              boxShadow: checked ? 'none' : 'inset 0 0 0 1px rgba(128,128,128,.38)',
+            },
+          },
+            h('span', {
+              key: 'thumb', className: 'dsh-ca-switch-thumb', 'aria-hidden': true,
+              style: {
+                ...SETTINGS_STYLE.thumb,
+                background: checked ? 'var(--dsw-alias-bg-layer-1, #ffffff)' : 'var(--dsw-alias-switch-thumb, #ffffff)',
+                transform: checked ? 'translateX(18px)' : 'translateX(0px)',
+              },
+            }),
+          ),
+          h('span', { key: 'state', className: 'dsh-ca-switch-state', 'aria-hidden': true, style: SETTINGS_STYLE.state }, checked ? t('switchOn') : t('switchOff')),
+        )
+        const row = (title, desc, control, first) => h('div', {
+          className: 'dsh-ca-row', style: first ? SETTINGS_STYLE.row : { ...SETTINGS_STYLE.row, borderTop: '0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,.25))' },
+        },
+          h('div', { className: 'dsh-ca-row-text', style: SETTINGS_STYLE.rowText },
+            h('span', { className: 'dsh-ca-row-title', style: SETTINGS_STYLE.rowTitle }, title),
+            h('span', { className: 'dsh-ca-row-desc', style: SETTINGS_STYLE.rowDesc }, desc),
+          ),
+          control,
+        )
+        return h('div', { className: 'dsh-ca-page', style: SETTINGS_STYLE.page },
+          h('style', { key: 'css' }, CSS),
+          h('h2', { className: 'dsh-ca-title', style: SETTINGS_STYLE.title }, t('settingsTitle')),
+          h('section', { className: 'dsh-ca-group', style: SETTINGS_STYLE.group },
+            h('h3', { className: 'dsh-ca-group-title', style: SETTINGS_STYLE.groupTitle }, t('settingsGroup')),
+            h('div', { className: 'dsh-ca-card', style: SETTINGS_STYLE.card },
+              row(t('settingsEnableLabel'), t('settingsEnableDesc'), switchButton(on, t('settingsEnableLabel'), () => setEnabled(!enabled)), true),
+              row(t('settingsEscLabel'), t('settingsEscDesc'), switchButton(current.escDismiss, t('settingsEscLabel'), () => setPref('escDismiss', !prefs.escDismiss)), false),
+            ),
+          ),
+          h('p', { className: 'dsh-ca-note', style: SETTINGS_STYLE.note }, t('settingsNote')),
+        )
+      }
+    }
+
+    function SettingsIcon(props) {
+      const size = props && Number.isFinite(props.size) ? props.size : 16
+      return h('svg', {
+        viewBox: '0 0 24 24', width: size, height: size, 'aria-hidden': true,
+        fill: 'none', stroke: 'currentColor', strokeWidth: 1.7,
+        strokeLinecap: 'round', strokeLinejoin: 'round', style: { display: 'block' },
+      },
+        h('path', { d: 'M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z' }),
+        h('path', { d: 'M20 3v4' }), h('path', { d: 'M22 5h-4' }),
+        h('path', { d: 'M4 17v2' }), h('path', { d: 'M5 18H3' }),
+      )
+    }
+
+    return {
+      inject: ['slots', 'locale'],
+      apply(ctx) {
+        const locale = ctx.locale
+        const t = locale.bind(NS)
+
+        ctx.effect(() => locale.register(NS, 'zh', ZH))
+        ctx.effect(() => locale.register(NS, 'en', EN))
+
+        ctx.effect(() => {
+          runtime.ctx = ctx
+          return () => {
+            runtime.ctx = null
+            for (const dispose of [...ghostRegistrations.values()]) { try { dispose() } catch { /* ignore */ } }
+            ghostRegistrations.clear()
+            ghostDom.clear()
+            suggestions.clear()
+            notifySug()
+          }
+        })
+
+        // Global Tab / Esc handling, active only over a composer that is
+        // currently showing one of our ghost suggestions.
+        ctx.effect(() => {
+          const onKey = (event) => {
+            if (!event || event.defaultPrevented || event.isComposing) return
+            if (event.altKey || event.ctrlKey || event.metaKey) return
+            if (event.key !== 'Tab' && event.key !== 'Escape') return
+            if (event.key === 'Tab' && event.shiftKey) return
+            const active = document.activeElement
+            if (!active) return
+            let sid = null
+            for (const [id, entry] of ghostDom) {
+              if (entry.root && entry.root.contains(active)) { sid = id; break }
+            }
+            if (!sid || !suggestions.has(sid)) return
+            if (event.key === 'Tab') {
+              if (!acceptSuggestion(sid)) return
+              event.preventDefault()
+              event.stopPropagation()
+              if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation()
+            } else {
+              // Esc is optional: users who prefer Codex semantics can leave
+              // Esc to DSH and let the suggestion live until this turn is sent.
+              if (!prefs.escDismiss) return
+              event.preventDefault()
+              event.stopPropagation()
+              if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation()
+              dismissSuggestion(sid)
+            }
+          }
+          window.addEventListener('keydown', onKey, true)
+          return () => window.removeEventListener('keydown', onKey, true)
+        })
+
+        const ToggleEntry = makeToggle(t)
+        ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+          name: 'conversation.input.left', id: 'composer-autocomplete-toggle', order: 21,
+        }, ToggleEntry))
+
+        const SettingsPage = makeSettings(t)
+        ctx.slots.inject('settings.section', () => ctx.slots.register({
+          name: 'settings.section', id: 'composer-autocomplete', order: 5,
+          label: () => t('settingsNav'), locale: NS,
+        }, SettingsPage))
+        ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
+          name: 'settings.section.icon', id: 'composer-autocomplete', order: 5,
+          label: () => t('settingsNav'), locale: NS,
+        }, SettingsIcon))
+      },
+    }
+  },
+})

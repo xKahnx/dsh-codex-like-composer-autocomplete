@@ -1,0 +1,475 @@
+import assert from 'node:assert/strict'
+import { Readable } from 'node:stream'
+import { apply, cleanSuggestion, pickLastExchange } from '../index.js'
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** Build a small event log for history tests. */
+function makeEvents(exchanges) {
+  const events = []
+  let turn = 0
+  for (const ex of exchanges) {
+    turn += 1
+    events.push({ type: 'turn/start', data: { turn } })
+    if (ex.synthetic) {
+      events.push({ type: 'user/message', data: { content: [{ type: 'text', text: ex.synthetic }], source: { kind: 'agent' } } })
+    } else if (ex.user) {
+      events.push({ type: 'user/message', data: { content: [{ type: 'text', text: ex.user }], source: { kind: 'user' } } })
+    }
+    if (ex.assistant) {
+      const content = []
+      if (ex.reasoning) content.push({ type: 'reasoning', text: ex.reasoning })
+      content.push({ type: 'text', text: ex.assistant })
+      events.push({ type: 'assistant/message', data: { turn, step: 1, message: { content } } })
+    }
+    events.push({ type: 'turn/end', data: { turn, reason: { kind: ex.kind || 'completed' } } })
+  }
+  return events
+}
+
+function makeCtx({ replies = [], delayMs = 0, history = null, historyDelayMs = 0, live = null } = {}) {
+  const routes = new Map()
+  const handlers = new Map()
+  const calls = []
+  const historyReads = []
+  const liveReads = []
+  const queue = [...replies]
+  const ctx = {
+    logger: { info() {}, warn() {} },
+    llm: {
+      async prepareCall(config, signal, configure) {
+        const configured = configure ? configure({ ...config }, { reasoning: { efforts: [{ id: 'low' }] } }) : config
+        return {
+          config: { ...configured },
+          async *stream(options) {
+            calls.push(options)
+            if (delayMs) await sleep(delayMs)
+            if (signal?.aborted) {
+              yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'aborted' } } }
+              return
+            }
+            const reply = queue.length ? queue.shift() : '默认预测。'
+            // split into two deltas to exercise accumulation
+            const mid = Math.max(1, Math.floor(reply.length / 2))
+            yield { type: 'text-delta', index: 0, text: reply.slice(0, mid) }
+            yield { type: 'text-delta', index: 0, text: reply.slice(mid) }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          },
+        }
+      },
+    },
+    webServer: {
+      register(def) {
+        routes.set(def.path, def.handler)
+        return () => routes.delete(def.path)
+      },
+    },
+    on(name, cb) {
+      handlers.set(name, cb)
+      return () => handlers.delete(name)
+    },
+    get(name) {
+      if (name === 'sessions' && live) {
+        return {
+          get(sid) {
+            if (!(sid in live)) return undefined
+            return {
+              async readEvents() {
+                liveReads.push(sid)
+                return live[sid]
+              },
+            }
+          },
+        }
+      }
+      if (name === 'sessionQuery' && history) {
+        return {
+          async readSession(sid) {
+            historyReads.push(sid)
+            if (historyDelayMs) await sleep(historyDelayMs)
+            if (!(sid in history)) throw new Error('session not found: ' + sid)
+            return { session: { id: sid }, inheritedEventCount: 0, events: history[sid] }
+          },
+        }
+      }
+      return undefined
+    },
+  }
+  return { ctx, routes, handlers, calls, historyReads, liveReads }
+}
+
+function makeCaller(routes) {
+  return async function call(route, { method = 'GET', body, query } = {}) {
+    let url = route
+    if (query) url += '?' + new URLSearchParams(query).toString()
+    const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body), 'utf8')])
+    req.method = method
+    req.url = url
+    const res = {
+      code: 0, payload: null,
+      writeHead(code) { this.code = code },
+      end(text) { this.payload = text ? JSON.parse(text) : null },
+    }
+    const handler = routes.get(route)
+    assert.ok(handler, 'route must be registered: ' + route)
+    await handler(req, res)
+    return { code: res.code, json: res.payload }
+  }
+}
+
+async function waitSettled(call, sid, timeoutMs = 1500) {
+  const started = Date.now()
+  for (;;) {
+    const { json } = await call('/composer-autocomplete/suggestion', { query: { sessionId: sid } })
+    if (json.status === 'ready' || json.status === 'error') return json
+    if (Date.now() - started > timeoutMs) throw new Error('timed out waiting for prediction')
+    await sleep(10)
+  }
+}
+
+async function turn(call, handlers, sid, userText, assistantText) {
+  const session = { id: sid }
+  const emit = (event) => handlers.get('session/event')(session, event)
+  emit({ type: 'turn/start', data: { turn: 1 } })
+  emit({ type: 'user/message', data: { content: [{ type: 'text', text: userText }], source: { kind: 'user' } } })
+  emit({ type: 'assistant/message', data: { message: { content: [{ type: 'reasoning', text: '内部推理不应被发送' }, { type: 'text', text: assistantText }] } } })
+  emit({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  return waitSettled(call, sid)
+}
+
+// ---------- pure cleanup tests ----------
+assert.equal(cleanSuggestion('“建议：继续测试”'), '继续测试')
+assert.equal(cleanSuggestion('Suggestion: "Run the tests again"'), 'Run the tests again')
+assert.equal(cleanSuggestion('{"suggestion":"下一步先备份"}'), '下一步先备份')
+assert.equal(cleanSuggestion('```\n建议: 修一下 B\n```'), '修一下 B')
+assert.equal(cleanSuggestion('   '), '')
+assert.equal(cleanSuggestion('null'), '')
+assert.equal(cleanSuggestion('第一行\n第二行'), '第一行')
+assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
+
+// ---------- pure history extraction ----------
+{
+  const hx = pickLastExchange(makeEvents([
+    { user: '第一问', assistant: '第一答' },
+    { synthetic: '注入的上下文', assistant: '第二答', reasoning: '思考' },
+    { user: '第三问', assistant: '第三答' },
+  ]))
+  assert.equal(hx.user, '第三问')
+  assert.equal(hx.assistant, '第三答')
+  assert.equal(hx.completed, true)
+  const unfinished = pickLastExchange(makeEvents([{ user: '在吗', assistant: '' }, { user: '继续', assistant: '一半', kind: 'interrupted' }]))
+  assert.equal(unfinished.user, '继续')
+  assert.equal(unfinished.completed, false, 'interrupted turn is not a completed exchange')
+  const noHuman = pickLastExchange(makeEvents([{ synthetic: '只有系统注入', assistant: '好' }]))
+  assert.equal(noHuman.user, '')
+}
+
+// ---------- host state machine (live events) ----------
+{
+  const { ctx, routes, handlers, calls, historyReads } = makeCtx({ replies: ['继续，把 B 也改掉。', '建议：跑一遍测试。'] })
+  const dispose = apply(ctx, { provider: 'p', model: 'm', timeoutMs: 2000, maxOutputTokens: 320 })
+  const call = makeCaller(routes)
+
+  // default disabled: a GET neither creates state nor triggers anything
+  let r = await call('/composer-autocomplete/suggestion', { query: { sessionId: 's1' } })
+  assert.equal(r.code, 200)
+  assert.equal(r.json.enabled, false)
+  assert.equal(r.json.suggestion, null)
+  assert.equal(r.json.status, 'idle')
+  assert.equal(historyReads.length, 0, 'disabled polling never reads history')
+
+  // enabled but no presence yet: events alone do not call the model
+  r = await call('/composer-autocomplete/state', { method: 'POST', body: { enabled: true } })
+  assert.equal(r.json.enabled, true)
+  {
+    const session = { id: 's0' }
+    const emit = (event) => handlers.get('session/event')(session, event)
+    emit({ type: 'turn/start', data: { turn: 1 } })
+    emit({ type: 'user/message', data: { content: [{ type: 'text', text: '修一下 A' }], source: { kind: 'user' } } })
+    emit({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '改好了。' }] } } })
+    emit({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+    await sleep(20)
+    assert.equal(calls.length, 0, 'no helper call without a mounted composer (presence)')
+  }
+
+  // poll s1 first (mounts presence, no history service), then run a turn
+  r = await call('/composer-autocomplete/suggestion', { query: { sessionId: 's1' } })
+  assert.equal(r.json.status, 'idle')
+  await sleep(5)
+  let res = await turn(call, handlers, 's1', '修一下 A', '改好了。')
+  assert.equal(res.status, 'ready')
+  assert.equal(res.suggestion.text, '继续，把 B 也改掉。')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].reasoningEffort, 'low')
+  assert.equal(calls[0].maxTokens, 320)
+  assert.equal(calls[0].provider, 'p')
+  assert.equal(calls[0].model, 'm')
+  assert.ok(calls[0].system.includes('输入预测器'))
+  const sent = calls[0].messages[0].content[0].text
+  assert.ok(sent.includes('修一下 A'))
+  assert.ok(sent.includes('改好了。'))
+  assert.ok(!sent.includes('内部推理不应被发送'), 'reasoning blocks are not leaked to helper input')
+  assert.equal(calls[0].messages[0].role, 'user')
+
+  // dismiss by id
+  const id1 = res.suggestion.id
+  r = await call('/composer-autocomplete/dismiss', { method: 'POST', body: { sessionId: 's1', id: id1 + 999 } })
+  assert.equal(r.code, 200)
+  r = await call('/composer-autocomplete/suggestion', { query: { sessionId: 's1' } })
+  assert.equal(r.json.suggestion.id, id1, 'wrong id does not dismiss')
+  r = await call('/composer-autocomplete/dismiss', { method: 'POST', body: { sessionId: 's1', id: id1 } })
+  r = await call('/composer-autocomplete/suggestion', { query: { sessionId: 's1' } })
+  assert.equal(r.json.suggestion, null)
+  await sleep(20)
+  await call('/composer-autocomplete/suggestion', { query: { sessionId: 's1' } })
+  await sleep(20)
+  assert.equal(calls.length, 1, 'a dismissed exchange is not re-predicted by polling')
+  r = await call('/composer-autocomplete/suggestion', { query: { sessionId: 's1' } })
+  assert.equal(r.json.suggestion, null)
+
+  // second turn → second reply cleaned
+  res = await turn(call, handlers, 's1', '改完了吗？', '已经改完并验证。')
+  assert.equal(res.status, 'ready')
+  assert.equal(res.suggestion.text, '跑一遍测试。')
+  assert.equal(calls.length, 2)
+  assert.ok(calls[1].messages[0].content[0].text.includes('已经改完并验证。'))
+
+  // synthetic user-role context does not count as the human prompt
+  {
+    const session = { id: 's1' }
+    const emit = (event) => handlers.get('session/event')(session, event)
+    emit({ type: 'turn/start', data: { turn: 2 } })
+    emit({ type: 'user/message', data: { content: [{ type: 'text', text: 'synthetic injected context' }], source: { kind: 'agent' } } })
+    emit({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'ok' }] } } })
+    emit({ type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } })
+    await sleep(20)
+    assert.equal(calls.length, 2, 'no call when the turn has no real human message')
+  }
+
+  // new turn/start clears visible suggestion immediately
+  {
+    const session = { id: 's1' }
+    const emit = (event) => handlers.get('session/event')(session, event)
+    emit({ type: 'turn/start', data: { turn: 3 } })
+    r = await call('/composer-autocomplete/suggestion', { query: { sessionId: 's1' } })
+    assert.equal(r.json.suggestion, null)
+  }
+
+  // disabled: events never call the model, polling never reads history
+  await call('/composer-autocomplete/state', { method: 'POST', body: { enabled: false } })
+  {
+    const session = { id: 's1' }
+    const emit = (event) => handlers.get('session/event')(session, event)
+    emit({ type: 'turn/start', data: { turn: 4 } })
+    emit({ type: 'user/message', data: { content: [{ type: 'text', text: '再试一次' }], source: { kind: 'user' } } })
+    emit({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '完成了。' }] } } })
+    emit({ type: 'turn/end', data: { turn: 4, reason: { kind: 'completed' } } })
+    await sleep(20)
+    assert.equal(calls.length, 2, 'disabled toggle makes no helper call')
+    r = await call('/composer-autocomplete/suggestion', { query: { sessionId: 's1' } })
+    assert.equal(r.json.enabled, false)
+    assert.equal(r.json.suggestion, null)
+  }
+
+  // re-enable, but only presence sessions generate
+  await call('/composer-autocomplete/state', { method: 'POST', body: { enabled: true } })
+  r = await call('/composer-autocomplete/suggestion', { query: { sessionId: 's2' } })
+  assert.equal(r.json.status, 'idle')
+  {
+    const s3 = { id: 's3' }
+    const emit3 = (event) => handlers.get('session/event')(s3, event)
+    emit3({ type: 'turn/start', data: { turn: 1 } })
+    emit3({ type: 'user/message', data: { content: [{ type: 'text', text: '不该有建议' }], source: { kind: 'user' } } })
+    emit3({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '确实。' }] } } })
+    emit3({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+    await sleep(20)
+    assert.equal(calls.length, 2, 'non-present session makes no helper call')
+  }
+
+  // status route
+  r = await call('/composer-autocomplete/status')
+  assert.equal(r.code, 200)
+  assert.equal(r.json.ok, true)
+  assert.ok(r.json.present.includes('s2'))
+  assert.equal(r.json.config.provider, 'p')
+
+  // bad requests
+  r = await call('/composer-autocomplete/suggestion')
+  assert.equal(r.code, 400)
+  r = await call('/composer-autocomplete/state', { method: 'POST', body: { enabled: 'yes' } })
+  assert.equal(r.code, 400)
+  r = await call('/composer-autocomplete/state', { method: 'GET' })
+  assert.equal(r.code, 405)
+
+  // dispose removes routes and handler
+  dispose()
+  assert.equal(routes.size, 0)
+  assert.equal(handlers.size, 0)
+}
+
+// ---------- timeout path: error is reported once and polling never retries ----------
+{
+  const slow = makeCtx({ replies: ['太迟了', '也不该再试'], delayMs: 200 })
+  const disposeSlow = apply(slow.ctx, { provider: 'p', model: 'm', timeoutMs: 30 })
+  const callSlow = makeCaller(slow.routes)
+  await callSlow('/composer-autocomplete/state', { method: 'POST', body: { enabled: true } })
+  await callSlow('/composer-autocomplete/suggestion', { query: { sessionId: 't1' } })
+  await sleep(5)
+  const t0 = Date.now()
+  const out = await turn(callSlow, slow.handlers, 't1', '在吗', '在的')
+  assert.equal(out.status, 'error')
+  assert.ok(/timed out/.test(out.error))
+  assert.equal(out.suggestion, null)
+  assert.ok(Date.now() - t0 < 1500)
+  await sleep(60)
+  for (let i = 0; i < 3; i += 1) {
+    await callSlow('/composer-autocomplete/suggestion', { query: { sessionId: 't1' } })
+    await sleep(20)
+  }
+  assert.equal(slow.calls.length, 1, 'a failed prediction is not retried on every poll')
+  disposeSlow()
+}
+
+// ---------- history hydration: opening an old session after restart ----------
+{
+  const history = {
+    oldA: makeEvents([
+      { user: '第一轮的问题', assistant: '第一轮的回答' },
+      { user: '帮我写个排序', assistant: '好的，这是快排代码。', reasoning: '内部推理不应出现' },
+    ]),
+    oldB: makeEvents([{ user: '讲讲量子力学', assistant: '量子力学研究微观粒子的运动规律。' }]),
+    unfinished: makeEvents([
+      { user: '在吗', assistant: '在的' },
+      { user: '继续', assistant: '只写了一半', kind: 'interrupted' },
+    ]),
+  }
+  const h = makeCtx({ replies: ['再帮我优化一下。', '给我一个日常生活的例子。', '新一轮的预测。'], history })
+  const disposeH = apply(h.ctx, { provider: 'p', model: 'm', timeoutMs: 2000 })
+  const hcall = makeCaller(h.routes)
+  await hcall('/composer-autocomplete/state', { method: 'POST', body: { enabled: true } })
+  assert.equal(h.calls.length, 0, 'nothing is predicted before a composer is opened')
+
+  // First poll of oldA (fresh Host, no live events at all) hydrates from the log.
+  let rA = await hcall('/composer-autocomplete/suggestion', { query: { sessionId: 'oldA' } })
+  assert.equal(rA.code, 200)
+  const settledA = await waitSettled(hcall, 'oldA')
+  assert.equal(settledA.status, 'ready')
+  assert.equal(settledA.suggestion.text, '再帮我优化一下。')
+  assert.equal(h.calls.length, 1)
+  assert.deepEqual(h.historyReads, ['oldA'], 'the log is read exactly once')
+  const sentA = h.calls[0].messages[0].content[0].text
+  assert.ok(sentA.includes('帮我写个排序'))
+  assert.ok(sentA.includes('好的，这是快排代码。'))
+  assert.ok(!sentA.includes('第一轮'), 'only the latest exchange is sent')
+  assert.ok(!sentA.includes('内部推理不应出现'), 'reasoning never leaves the session log')
+
+  // Repeated polls: no second read, no second model call, same suggestion id.
+  for (let i = 0; i < 3; i += 1) await hcall('/composer-autocomplete/suggestion', { query: { sessionId: 'oldA' } })
+  await sleep(20)
+  assert.deepEqual(h.historyReads, ['oldA'])
+  assert.equal(h.calls.length, 1)
+  rA = await hcall('/composer-autocomplete/suggestion', { query: { sessionId: 'oldA' } })
+  assert.equal(rA.json.suggestion.id, settledA.suggestion.id)
+
+  // Opening oldB triggers its own prediction with its own text.
+  const settledB = await waitSettled(hcall, 'oldB')
+  assert.equal(settledB.status, 'ready')
+  assert.equal(settledB.suggestion.text, '给我一个日常生活的例子。')
+  assert.equal(h.calls.length, 2)
+  assert.notEqual(settledB.suggestion.id, settledA.suggestion.id)
+  assert.ok(h.calls[1].messages[0].content[0].text.includes('量子力学'))
+
+  // Switching back and forth keeps each session's own suggestion.
+  for (let round = 0; round < 2; round += 1) {
+    const a = await hcall('/composer-autocomplete/suggestion', { query: { sessionId: 'oldA' } })
+    const b = await hcall('/composer-autocomplete/suggestion', { query: { sessionId: 'oldB' } })
+    assert.equal(a.json.suggestion.text, '再帮我优化一下。')
+    assert.equal(b.json.suggestion.text, '给我一个日常生活的例子。')
+  }
+  assert.equal(h.calls.length, 2, 'switching sessions reuses cached suggestions')
+
+  // An interrupted last turn is not a completed exchange: no call.
+  await hcall('/composer-autocomplete/suggestion', { query: { sessionId: 'unfinished' } })
+  await sleep(30)
+  await hcall('/composer-autocomplete/suggestion', { query: { sessionId: 'unfinished' } })
+  await sleep(20)
+  assert.equal(h.historyReads.filter((x) => x === 'unfinished').length, 1)
+  assert.equal(h.calls.length, 2, 'unfinished history is not predicted')
+
+  // A missing session logs a read failure once and never retries from polling.
+  await hcall('/composer-autocomplete/suggestion', { query: { sessionId: 'ghost' } })
+  await sleep(20)
+  await hcall('/composer-autocomplete/suggestion', { query: { sessionId: 'ghost' } })
+  await sleep(20)
+  assert.equal(h.historyReads.filter((x) => x === 'ghost').length, 1)
+  assert.equal(h.calls.length, 2)
+
+  // Status diagnostics expose per-session state without suggestion text.
+  const status = await hcall('/composer-autocomplete/status')
+  assert.ok(status.json.sessions.some((s) => s.sessionId === 'oldA' && s.initialized && s.completed && s.hasSuggestion))
+  assert.ok(!JSON.stringify(status.json).includes('再帮我优化一下'))
+
+  // After dismissing, polling must not regenerate; a new completed turn does.
+  await hcall('/composer-autocomplete/dismiss', { method: 'POST', body: { sessionId: 'oldA', id: settledA.suggestion.id } })
+  for (let i = 0; i < 3; i += 1) {
+    await hcall('/composer-autocomplete/suggestion', { query: { sessionId: 'oldA' } })
+    await sleep(15)
+  }
+  assert.equal(h.calls.length, 2, 'dismissed history suggestion stays dismissed across polls')
+  const after = await hcall('/composer-autocomplete/suggestion', { query: { sessionId: 'oldA' } })
+  assert.equal(after.json.suggestion, null)
+
+  const liveTurn = await turn(hcall, h.handlers, 'oldA', '再换个思路', '好的，换个角度说明。')
+  assert.equal(liveTurn.status, 'ready')
+  assert.equal(liveTurn.suggestion.text, '新一轮的预测。')
+  assert.equal(h.calls.length, 3)
+  assert.ok(h.calls[2].messages[0].content[0].text.includes('换个角度说明'))
+  disposeH()
+}
+
+// ---------- live session path: in-memory readEvents ----------
+{
+  const live = { live1: makeEvents([{ user: '线上的问题', assistant: '线上的回答' }]) }
+  const c = makeCtx({ replies: ['线上去重后的预测。'], live })
+  const disposeC = apply(c.ctx, { provider: 'p', model: 'm', timeoutMs: 2000 })
+  const callC = makeCaller(c.routes)
+  await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true } })
+  const settled = await waitSettled(callC, 'live1')
+  assert.equal(settled.status, 'ready')
+  assert.equal(settled.suggestion.text, '线上去重后的预测。')
+  assert.deepEqual(c.liveReads, ['live1'])
+  assert.equal(c.historyReads.length, 0)
+  assert.equal(c.calls.length, 1)
+  disposeC()
+}
+
+// ---------- race: a live turn/start while history is still loading wins ----------
+{
+  const history = { race: makeEvents([{ user: '旧问题', assistant: '旧回答' }]) }
+  const c = makeCtx({ replies: ['根据实时对话的预测。'], history, historyDelayMs: 60 })
+  const disposeC = apply(c.ctx, { provider: 'p', model: 'm', timeoutMs: 2000 })
+  const callC = makeCaller(c.routes)
+  await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true } })
+  const first = await callC('/composer-autocomplete/suggestion', { query: { sessionId: 'race' } })
+  assert.equal(first.json.status, 'idle', 'history read started in the background')
+  // Live events arrive before the slow history read resolves.
+  const s = { id: 'race' }
+  const emit = (event) => c.handlers.get('session/event')(s, event)
+  emit({ type: 'turn/start', data: { turn: 1 } })
+  emit({ type: 'user/message', data: { content: [{ type: 'text', text: '新问题' }], source: { kind: 'user' } } })
+  emit({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '新回答' }] } } })
+  emit({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  const settled = await waitSettled(callC, 'race')
+  assert.equal(settled.status, 'ready')
+  assert.equal(settled.suggestion.text, '根据实时对话的预测。')
+  await sleep(90) // let the stale history read resolve and be discarded
+  const after = await callC('/composer-autocomplete/suggestion', { query: { sessionId: 'race' } })
+  assert.equal(after.json.suggestion.text, '根据实时对话的预测。')
+  assert.equal(c.calls.length, 1, 'stale history never starts a second prediction')
+  const sent = c.calls[0].messages[0].content[0].text
+  assert.ok(sent.includes('新问题') && sent.includes('新回答'))
+  assert.ok(!sent.includes('旧问题') && !sent.includes('旧回答'))
+  disposeC()
+}
+
+console.log('host tests passed ✔')

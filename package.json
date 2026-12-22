@@ -1,0 +1,41 @@
+{
+  "name": "@local/dsh-composer-autocomplete",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "DSH 输入框自动补全：每轮回复结束或打开历史会话时用辅助 LLM 预测下一句，空草稿时以幽灵文本显示；每个会话独立保留建议，Tab 采纳、Esc 可忽略，带设置页开关。",
+  "license": "MIT",
+  "icon": "./icon.svg",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "icon.svg",
+    "locale/*.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node test/host.test.mjs && node test/client-smoke.test.mjs",
+    "check": "node --check index.js && node --check client.js"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}
