@@ -6,7 +6,7 @@
 
 A helper model guesses what you're about to type. `Tab` accepts; `Esc` is yours to configure.
 
-[![version](https://img.shields.io/badge/version-0.4.2-4f46e5?style=flat-square)](./package.json)
+[![version](https://img.shields.io/badge/version-0.4.3-4f46e5?style=flat-square)](./package.json)
 [![license](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](./LICENSE)
 [![deps](https://img.shields.io/badge/dependencies-0-0ea5e9?style=flat-square)](./package.json)
 
@@ -37,7 +37,7 @@ A helper model guesses what you're about to type. `Tab` accepts; `Esc` is yours 
 
 ```text
 Please read docs/INSTALL.md first, then install this DSH plugin into my DSH Desktop.
-Repo URL / extracted folder: <put the repo link or local path here>
+Repo: github.com/xKahnx/dsh-codex-like-composer-autocomplete
 
 After installing, please explain and ask me:
 1. The plugin is OFF by default. Turn it on now? Each completed assistant reply then makes one extra helper-model call, which adds a small cost to my usage.
@@ -70,7 +70,7 @@ After installing, please explain and ask me:
    $Link = "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\@local\dsh-codex-like-composer-autocomplete"
    New-Item -ItemType Junction -Path $Link -Target $Plugin
    ```
-4. **Fully quit and reopen DSH Desktop.** Under **Plugins** you should see **Codex Like Composer Autocomplete**, version `0.4.2`, running.
+4. **Fully quit and reopen DSH Desktop.** Under **Plugins** you should see **Codex Like Composer Autocomplete**, version `0.4.3`, running.
 
 </details>
 

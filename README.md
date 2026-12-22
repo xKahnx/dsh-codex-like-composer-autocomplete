@@ -6,7 +6,7 @@
 
 在空输入框里猜你的下一句，灰色幽灵文本直接显示。`Tab` 收下，`Esc` 可留可弃。
 
-[![version](https://img.shields.io/badge/version-0.4.2-4f46e5?style=flat-square)](./package.json)
+[![version](https://img.shields.io/badge/version-0.4.3-4f46e5?style=flat-square)](./package.json)
 [![license](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](./LICENSE)
 [![deps](https://img.shields.io/badge/dependencies-0-0ea5e9?style=flat-square)](./package.json)
 [![platform](https://img.shields.io/badge/DSH%20Desktop-Windows%20%C2%B7%202026--12-f59e0b?style=flat-square)](#-安装)
@@ -38,7 +38,7 @@
 
 ```text
 请先阅读 docs/INSTALL.md（安装说明），把这个 DSH 插件安装到我的 DSH Desktop：
-仓库地址 / 解压后的文件夹：<在这里填仓库链接或本地目录>
+仓库地址:github.com/xKahnx/dsh-codex-like-composer-autocomplete
 
 装好后请先向我说明并询问：
 1. 插件默认关闭。要不要现在打开？打开后每完成一轮助手回复会多一次辅助模型调用，计入用量、有一点额外费用（不多）。
@@ -82,7 +82,7 @@
    New-Item -ItemType Junction -Path $Link -Target $Plugin
    ```
 
-4. **完全退出并重新打开 DSH Desktop**。在左侧「插件」看到「像 Codex 那样的输入框自动补全」、版本 `0.4.2`、运行中即可。
+4. **完全退出并重新打开 DSH Desktop**。在左侧「插件」看到「像 Codex 那样的输入框自动补全」、版本 `0.4.3`、运行中即可。
 
 </details>
 
