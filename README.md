@@ -6,7 +6,7 @@
 
 在空输入框里猜你的下一句，灰色幽灵文本直接显示。`Tab` 收下，`Esc` 可留可弃。
 
-[![version](https://img.shields.io/badge/version-0.4.1-4f46e5?style=flat-square)](./package.json)
+[![version](https://img.shields.io/badge/version-0.4.2-4f46e5?style=flat-square)](./package.json)
 [![license](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](./LICENSE)
 [![deps](https://img.shields.io/badge/dependencies-0-0ea5e9?style=flat-square)](./package.json)
 [![platform](https://img.shields.io/badge/DSH%20Desktop-Windows%20%C2%B7%202026--12-f59e0b?style=flat-square)](#-安装)
@@ -30,22 +30,43 @@
 
 ## 📥 安装
 
-适用于 Windows 版 **DSH Desktop**（2026-12 构建，Web UI）。需要 Node.js 18+ 仅当你想跑测试；日常使用不需要安装任何 npm 依赖。
+> [!TIP]
+> **最省事：把仓库地址（或 Release 里的 zip）交给你的 DSH，让它先阅读 [docs/INSTALL.md](./docs/INSTALL.md)（安装说明）再帮你装。**  
+> 装好后，它应该先告诉你：插件默认是关的、打开后有一点额外费用；另外两项默认开启的偏好要不要保留；不马上改也没关系，以后随时能在插件设置界面调整。
 
-<details open>
-<summary><b>方式 A：手动登记（推荐，当前验证过的方式）</b></summary>
+### 🤖 复制给你的 DSH
+
+```text
+请先阅读 docs/INSTALL.md（安装说明），把这个 DSH 插件安装到我的 DSH Desktop：
+仓库地址 / 解压后的文件夹：<在这里填仓库链接或本地目录>
+
+装好后请先向我说明并询问：
+1. 插件默认关闭。要不要现在打开？打开后每完成一轮助手回复会多一次辅助模型调用，计入用量、有一点额外费用（不多）。
+2. 「按 Esc 忽略建议」默认开启：保留就是按 Esc 忽略本轮建议；关掉后 Esc 交还 DSH，更像 Codex。要不要保留？
+3. 「打开会话时自动补全」默认开启：保留就是重启 DSH 后首次打开任一新/旧会话会自动预测一次；关掉后只在每轮助手回复结束后预测。要不要保留？
+4. 现在不改也没关系，之后随时可以在「插件 → 本插件详情页」或「设置 → 自动补全」里修改，即时生效。
+```
+
+### 🧑‍💻 自己手动安装（也可让 DSH 照着做）
+
+<details>
+<summary><b>展开手动步骤（Windows · DSH Desktop，作者本机验证过的方式）</b></summary>
 
 <br>
 
-1. **解压到固定目录**，例如 `D:\plugins\dsh-codex-like-composer-autocomplete`（后面用 `link:` 指回它，别放临时目录）。
+适用：Windows 版 DSH Desktop（2026-12 构建，Web UI）。跑测试需要 Node.js 18+，日常使用不需要安装任何 npm 依赖。
+
+1. **准备插件文件夹**：解压 Release 里的 zip（或克隆仓库），例如放到 `D:\plugins\dsh-codex-like-composer-autocomplete`。要放固定目录，别放临时目录。
 
 2. **改 profile**：编辑 `%USERPROFILE%\.dsh\profiles\desktop\package.json`（先备份）。
 
-   在 `dependencies` 加一行，路径换成你的实际目录：
+   在 `dependencies` 加一行（把尖括号里的路径换成你的实际目录，用正斜杠）：
 
    ```json
-   "@local/dsh-codex-like-composer-autocomplete": "link:D:/plugins/dsh-codex-like-composer-autocomplete"
+   "@local/dsh-codex-like-composer-autocomplete": "link:<你的插件目录>"
    ```
+
+   例如 `"link:D:/plugins/dsh-codex-like-composer-autocomplete"`。
 
    在 `dsh.profile.bundles` 数组末尾加一项：
 
@@ -56,27 +77,29 @@
 3. **建目录联接**（PowerShell；若 `@local` 不存在先创建）：
 
    ```powershell
-   New-Item -ItemType Junction `
-     -Path "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\@local\dsh-codex-like-composer-autocomplete" `
-     -Target "D:\plugins\dsh-codex-like-composer-autocomplete"
+   $Plugin = "D:\plugins\dsh-codex-like-composer-autocomplete"
+   $Link = "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\@local\dsh-codex-like-composer-autocomplete"
+   New-Item -ItemType Junction -Path $Link -Target $Plugin
    ```
 
-4. **完全退出并重新打开 DSH Desktop**，插件会在启动时作为 bundle 加载。
+4. **完全退出并重新打开 DSH Desktop**。在左侧「插件」看到「像 Codex 那样的输入框自动补全」、版本 `0.4.2`、运行中即可。
 
 </details>
 
 <details>
-<summary><b>方式 B：插件管理器（如果你的 DSH 版本自带）</b></summary>
+<summary><b>方式 B：DSH 自带插件管理器（如果你的版本有）</b></summary>
 
 <br>
 
-如果 Creator 模式里的 `plugin_manager` 或 `dsh plugin add` 可用，可以直接安装解压后的本地 bundle 目录，替代上面的第 2–3 步。
+如果 Creator 模式里的 `plugin_manager` 或 `dsh plugin add` 可用，可以直接安装解压后的本地 bundle 目录，替代手动登记。
 
 </details>
 
 > [!NOTE]
-> 手动改 profile 前，请备份 `package.json`、`cordis.patch.yml`、`pnpm-lock.yaml`。  
-> **更新插件后**：改了 `client.js` → 刷新页面或重开 DSH；改了 `index.js` → 重启 DSH。
+> 手动改 profile 前请备份 `package.json`、`cordis.patch.yml`、`pnpm-lock.yaml`。  
+> **更新插件后**：改了 `client.js` → 刷新页面或重开 DSH；改了 `index.js` → 重启 DSH。  
+> **仓库当前是私人的**：朋友要安装，把你的 Release zip 直接发给对方；或者先在 GitHub 里加对方为协作者 / 以后再公开。  
+> 给 DSH 看的完整安装与交待清单：[docs/INSTALL.md](./docs/INSTALL.md)。
 
 ## 🎛 三个开关
 

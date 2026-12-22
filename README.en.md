@@ -6,7 +6,7 @@
 
 A helper model guesses what you're about to type. `Tab` accepts; `Esc` is yours to configure.
 
-[![version](https://img.shields.io/badge/version-0.4.1-4f46e5?style=flat-square)](./package.json)
+[![version](https://img.shields.io/badge/version-0.4.2-4f46e5?style=flat-square)](./package.json)
 [![license](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](./LICENSE)
 [![deps](https://img.shields.io/badge/dependencies-0-0ea5e9?style=flat-square)](./package.json)
 
@@ -29,28 +29,65 @@ A helper model guesses what you're about to type. `Tab` accepts; `Esc` is yours 
 
 ## 📥 Install (Windows · DSH Desktop)
 
-1. Extract the release ZIP to a permanent folder, e.g. `D:\plugins\dsh-codex-like-composer-autocomplete`.
-2. Back up and edit `%USERPROFILE%\.dsh\profiles\desktop\package.json`:
-   - add to `dependencies`:
+> [!TIP]
+> **Easiest path: hand the repository URL (or the Release ZIP) to your DSH and let it read [docs/INSTALL.md](./docs/INSTALL.md) (installation notes) before installing.**  
+> After installing, it should first tell you that the plugin is **off by default**, that turning it on adds a small model cost, and ask whether to keep the two default-on preferences. Nothing has to be decided now — every option can be changed later in the plugin's settings UI.
+
+### 🤖 Paste this to your DSH
+
+```text
+Please read docs/INSTALL.md first, then install this DSH plugin into my DSH Desktop.
+Repo URL / extracted folder: <put the repo link or local path here>
+
+After installing, please explain and ask me:
+1. The plugin is OFF by default. Turn it on now? Each completed assistant reply then makes one extra helper-model call, which adds a small cost to my usage.
+2. "Esc dismisses the suggestion" is ON by default: keep it (Esc discards this round's suggestion) or turn it off (Esc goes back to DSH, closer to Codex)?
+3. "Predict when opening a session" is ON by default: keep it (after a DSH restart, the first open of any new or past session predicts once) or turn it off (predict only after completed replies)?
+4. Nothing must change now — all three switches can be changed later on the plugin's detail page (Plugins) or in Settings → Autocomplete, effective immediately.
+```
+
+### 🧑‍💻 Manual install (or let your DSH follow along)
+
+<details>
+<summary><b>Expand manual steps (verified on Windows DSH Desktop, 2026-12 build)</b></summary>
+
+<br>
+
+1. **Get the plugin folder**: extract the Release ZIP (or clone the repo) to a permanent path, e.g. `D:\plugins\dsh-codex-like-composer-autocomplete`.
+2. **Edit the profile** `%USERPROFILE%\.dsh\profiles\desktop\package.json` (back it up first):
+   - add to `dependencies` (replace the placeholder with your real folder, using forward slashes):
      ```json
-     "@local/dsh-codex-like-composer-autocomplete": "link:D:/plugins/dsh-codex-like-composer-autocomplete"
+     "@local/dsh-codex-like-composer-autocomplete": "link:<your plugin folder>"
      ```
+     e.g. `"link:D:/plugins/dsh-codex-like-composer-autocomplete"`
    - append to `dsh.profile.bundles`:
      ```json
      "@local/dsh-codex-like-composer-autocomplete"
      ```
-3. Create a directory junction (PowerShell):
+3. **Create a directory junction** (PowerShell):
    ```powershell
-   New-Item -ItemType Junction `
-     -Path "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\@local\dsh-codex-like-composer-autocomplete" `
-     -Target "D:\plugins\dsh-codex-like-composer-autocomplete"
+   $Plugin = "D:\plugins\dsh-codex-like-composer-autocomplete"
+   $Link = "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\@local\dsh-codex-like-composer-autocomplete"
+   New-Item -ItemType Junction -Path $Link -Target $Plugin
    ```
-4. Fully quit and reopen DSH Desktop.
+4. **Fully quit and reopen DSH Desktop.** Under **Plugins** you should see **Codex Like Composer Autocomplete**, version `0.4.2`, running.
 
-If your DSH build provides `plugin_manager` / `dsh plugin add`, installing the extracted bundle directory with it is equivalent to steps 2–3.
+</details>
+
+<details>
+<summary><b>Option B: DSH's own plugin manager (if available)</b></summary>
+
+<br>
+
+If `plugin_manager` (Creator mode) or `dsh plugin add` is available, installing the extracted local bundle directory with it is equivalent to the manual registration.
+
+</details>
 
 > [!NOTE]
-> After updating the plugin: a `client.js` change needs a page refresh / DSH reopen; an `index.js` change needs a DSH restart.
+> Back up `package.json`, `cordis.patch.yml` and `pnpm-lock.yaml` before editing the profile.  
+> **After updating the plugin**: a `client.js` change needs a page refresh / DSH reopen; an `index.js` change needs a DSH restart.  
+> **The repository is currently private**: to share, send the friend your Release ZIP, or add them as a collaborator / publish later.  
+> Full agent-facing checklist: [docs/INSTALL.md](./docs/INSTALL.md) (Chinese).
 
 ## 🎛 The three switches
 

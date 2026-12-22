@@ -6,3 +6,5 @@
 - **Predict when opening a session** (default on): the first time any new or past session is opened in a DSH run — including after a restart — its latest completed exchange is read and predicted once. Each session keeps its own suggestion. When off, prediction happens only after each completed assistant reply.
 
 Only the latest human/assistant exchange's plain text is sent to the configured provider/model; suggestions are never written to session logs. Each session's first open per DSH run makes one extra model call. Full install, configuration and privacy notes are in `README.md` in the project folder.
+
+**First run:** the master switch is off by default; turning it on makes one extra helper-model call per completed reply, adding a small cost to your usage. Leave the switches as they are for now if you like — all three can be changed here or in Settings → Autocomplete at any time.
