@@ -1,5 +1,5 @@
 /**
- * Client half of @local/codex-like-composer-autocomplete.
+ * Client half of @local/dsh-codex-like-composer-autocomplete.
  *
  * 1. conversation.input.left: a toolbar toggle button (persisted in
  *    localStorage, default OFF). While ON it polls the Host half for the
@@ -18,7 +18,7 @@
  * Zero runtime imports except `react` from the browser module table.
  */
 window.__ModuleLoader__.load({
-  id: '@local/codex-like-composer-autocomplete',
+  id: '@local/dsh-codex-like-composer-autocomplete',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -510,7 +510,7 @@ window.__ModuleLoader__.load({
         // row page and no scrolling past the README to find them.
         const BundleConfig = (props) => (props && props.view === 'page' ? h(SettingsPage, null) : null)
         ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
-          name: 'plugins.bundle.config', key: '@local/codex-like-composer-autocomplete', locale: NS,
+          name: 'plugins.bundle.config', key: '@local/dsh-codex-like-composer-autocomplete', locale: NS,
         }, BundleConfig))
       },
     }
