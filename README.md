@@ -1,4 +1,4 @@
-# DSH 输入框自动补全插件（dsh-composer-autocomplete）
+# 像 Codex 那样的输入框自动补全（Codex-style Composer Autocomplete）
 
 给 DeepSeek Harness（DSH）的输入框加一个「下一句预测」：每轮助手回复结束后，Host 插件额外调用一次辅助模型，预测你下一句最可能自己输入的话；还可在开关开启时，**首次点开任一新/旧会话（包括重启 DSH 之后）自动为该会话预测一次**。建议以灰色幽灵文本显示在空输入框里，按 `Tab` 采纳进草稿（可继续编辑，不会自动发送）。
 
@@ -172,7 +172,7 @@ composer-autocomplete-plugin/
 
 ## English quick start
 
-**DSH composer autocomplete** predicts your next message after each completed assistant reply and — optionally, on by default — the first time any new or past session is opened (including after restarting DSH). Each session keeps its own suggestion. Suggestions appear as grey ghost text in an empty composer; `Tab` fills the draft without sending, `Esc` optionally dismisses the suggestion. Three visible pill switches (**Enable autocomplete**, **Esc dismisses the suggestion**, **Predict when opening a session**) appear directly on the plugin's detail page under **Plugins** (between the short built-in summary and the component rows), as well as in **Settings → Autocomplete**.
+**Codex-style Composer Autocomplete** for DSH predicts your next message after each completed assistant reply and — optionally, on by default — the first time any new or past session is opened (including after restarting DSH). Each session keeps its own suggestion. Suggestions appear as grey ghost text in an empty composer; `Tab` fills the draft without sending, `Esc` optionally dismisses the suggestion. Three visible pill switches (**Enable autocomplete**, **Esc dismisses the suggestion**, **Predict when opening a session**) appear directly on the plugin's detail page under **Plugins** (between the short built-in summary and the component rows), as well as in **Settings → Autocomplete**.
 
 Requirements: DSH Desktop with the `conversation.input.left`, `conversation.input.placeholder`, `settings.section`, `ctx.llm`, and session-query/live-session APIs (developed against the Windows DSH Desktop build from 2026-12). Zero third-party dependencies, Node built-ins only on the Host side.
 
