@@ -29,23 +29,23 @@
 
 需要本机已安装 DSH Desktop，并能访问其 profile 目录（`%USERPROFILE%\.dsh\profiles\desktop`）。
 
-1. 把本仓库放到一个**固定目录**，例如 `D:\plugins\dsh-composer-autocomplete`（后面用 `link:` 指回它，别放临时目录）。
+1. 把本仓库放到一个**固定目录**，例如 `D:\plugins\codex-like-composer-autocomplete`（后面用 `link:` 指回它，别放临时目录）。
 
 2. 编辑 `%USERPROFILE%\.dsh\profiles\desktop\package.json`（先备份）：
    - 在 `dependencies` 里加一行（路径换成你的实际目录，用正斜杠）：
      ```json
-     "@local/dsh-composer-autocomplete": "link:D:/plugins/dsh-composer-autocomplete"
+     "@local/codex-like-composer-autocomplete": "link:D:/plugins/codex-like-composer-autocomplete"
      ```
    - 在 `dsh.profile.bundles` 数组末尾加一项：
      ```json
-     "@local/dsh-composer-autocomplete"
+     "@local/codex-like-composer-autocomplete"
      ```
 
 3. 在 profile 的 `node_modules\@local\` 下建目录联接（若 `@local` 不存在先创建；PowerShell 可用管理员或开发者模式）：
    ```powershell
    New-Item -ItemType Junction `
      -Path "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\@local\dsh-composer-autocomplete" `
-     -Target "D:\plugins\dsh-composer-autocomplete"
+     -Target "D:\plugins\codex-like-composer-autocomplete"
    ```
 
 4. 完全退出并重新打开 DSH Desktop。插件会在启动时作为 bundle 加载。
@@ -176,7 +176,7 @@ composer-autocomplete-plugin/
 
 Requirements: DSH Desktop with the `conversation.input.left`, `conversation.input.placeholder`, `settings.section`, `ctx.llm`, and session-query/live-session APIs (developed against the Windows DSH Desktop build from 2026-12). Zero third-party dependencies, Node built-ins only on the Host side.
 
-Install: place the folder at a permanent path, add `"@local/dsh-composer-autocomplete": "link:<your-path>"` to your DSH profile's `dependencies` and `"@local/dsh-composer-autocomplete"` to `dsh.profile.bundles`, create a junction at `<profile>/node_modules/@local/dsh-composer-autocomplete` pointing at this folder, then restart DSH Desktop. If your DSH build has `plugin_manager` / `dsh plugin add`, installing the local bundle directory with it is equivalent.
+Install: place the folder at a permanent path, add `"@local/codex-like-composer-autocomplete": "link:<your-path>"` to your DSH profile's `dependencies` and `"@local/codex-like-composer-autocomplete"` to `dsh.profile.bundles`, create a junction at `<profile>/node_modules/@local/codex-like-composer-autocomplete` pointing at this folder, then restart DSH Desktop. If your DSH build has `plugin_manager` / `dsh plugin add`, installing the local bundle directory with it is equivalent.
 
 Configure `provider`, `model`, `maxOutputTokens`, `maxSuggestionChars`, `maxInputChars`, and `timeoutMs` in `cordis.patch.yml`. The defaults (`deepseek-account` / `deepseek-flash`) target the DeepSeek-account route available in the author's DSH; set them to a provider/model your own DSH can call. Only the latest human/assistant exchange text is sent to that model through DSH's LLM service; reasoning, tool payloads, and other sessions are never sent, and suggestions are never written to session logs. Each finished reply makes one extra model call; with **Predict when opening a session** on, each session's first open per DSH run makes one more. These count toward your usage.
 

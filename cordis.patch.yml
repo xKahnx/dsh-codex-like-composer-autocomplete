@@ -1,4 +1,4 @@
-# Bundle patch for @local/dsh-composer-autocomplete.
+# Bundle patch for @local/codex-like-composer-autocomplete.
 #
 # One root-scope Host row. The Host half listens for session turn endings,
 # asks the helper model for a next-message suggestion and serves it over
@@ -6,7 +6,7 @@
 # button and the ghost text in the composer.
 - insert:
     - id: composer-autocomplete
-      name: '@local/dsh-composer-autocomplete'
+      name: '@local/codex-like-composer-autocomplete'
       config:
         provider: deepseek-account
         model: deepseek-flash

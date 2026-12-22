@@ -1,5 +1,5 @@
 /**
- * Host half of @local/dsh-composer-autocomplete.
+ * Host half of @local/codex-like-composer-autocomplete.
  *
  * Watches committed session events. After a completed assistant turn in a
  * session whose composer is visible (recently polled by the Client half), asks
