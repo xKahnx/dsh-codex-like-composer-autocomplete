@@ -6,12 +6,14 @@
 
 在空输入框里猜你的下一句，灰色幽灵文本直接显示。`Tab` 收下，`Esc` 可留可弃。
 
-[![version](https://img.shields.io/badge/version-0.5.0-4f46e5?style=flat-square)](./package.json)
+[![version](https://img.shields.io/badge/version-0.5.1-4f46e5?style=flat-square)](./package.json)
 [![license](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](./LICENSE)
 [![deps](https://img.shields.io/badge/dependencies-0-0ea5e9?style=flat-square)](./package.json)
 [![platform](https://img.shields.io/badge/DSH%20Desktop-Windows%20%C2%B7%202026--12-f59e0b?style=flat-square)](#-安装)
 
 简体中文 · [English](./README.en.md)
+
+[📦 下载最新版（Releases）](https://github.com/xKahnx/dsh-codex-like-composer-autocomplete/releases) · [📥 安装说明](./docs/INSTALL.md)
 
 </div>
 
@@ -84,7 +86,7 @@
    New-Item -ItemType Junction -Path $Link -Target $Plugin
    ```
 
-4. **完全退出并重新打开 DSH Desktop**。在左侧「插件」看到「像 Codex 那样的输入框自动补全」、版本 `0.5.0`、运行中即可。
+4. **完全退出并重新打开 DSH Desktop**。在左侧「插件」看到「像 Codex 那样的输入框自动补全」、版本 `0.5.1`、运行中即可。
 
 </details>
 
@@ -100,7 +102,7 @@
 > [!NOTE]
 > 手动改 profile 前请备份 `package.json`、`cordis.patch.yml`、`pnpm-lock.yaml`。  
 > **更新插件后**：改了 `client.js` → 刷新页面或重开 DSH；改了 `index.js` → 重启 DSH。  
-> **仓库当前是私人的**：朋友要安装，把你的 Release zip 直接发给对方；或者先在 GitHub 里加对方为协作者 / 以后再公开。  
+> **仓库已公开**：把仓库地址交给你的 DSH，或者从 [Releases](https://github.com/xKahnx/dsh-codex-like-composer-autocomplete/releases) 下载 zip 直接发给朋友都行。  
 > 给 DSH 看的完整安装与交待清单：[docs/INSTALL.md](./docs/INSTALL.md)。
 
 ## 🎛 三个开关

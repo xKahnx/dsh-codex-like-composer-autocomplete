@@ -15,9 +15,9 @@
 ## 1. 前提与环境
 
 - 目标：**Windows 版 DSH Desktop**（2026-12 构建，Web UI 上开发验证）。profile 目录通常是 `%USERPROFILE%\.dsh\profiles\desktop`。
-- 插件包名：`@local/dsh-codex-like-composer-autocomplete`，版本 `0.5.0`。
+- 插件包名：`@local/dsh-codex-like-composer-autocomplete`，版本 `0.5.1`。
 - **零第三方依赖**：Host 只用 Node 内置模块，Client 只从浏览器模块表取 `react`。不需要 `npm install`，不需要构建步骤，不要修改 DSH 安装目录本身。
-- 仓库目前为**私人仓库**。如果用户拿到的是仓库链接但无法访问，请让用户提供 `Releases` 里的附件 `dsh-codex-like-composer-autocomplete-0.5.0.zip`，或让对方把自己的 GitHub 账号加为协作者。
+- 仓库是**公开仓库**：可以直接读取仓库地址 `github.com/xKahnx/dsh-codex-like-composer-autocomplete`，也可以使用 `Releases` 里的附件 `dsh-codex-like-composer-autocomplete-0.5.1.zip` 离线安装。
 - 运行测试需要 Node.js 18+（可选）。
 
 ## 2. 安装步骤
@@ -50,7 +50,7 @@
 6. **如果用户以前装过旧名字**（`@local/dsh-composer-autocomplete`、`@local/codex-like-composer-autocomplete` 或旧目录联接），请先让用户确认，再把旧条目从 `dependencies`、`dsh.profile.bundles` 和 `node_modules\@local\` 中清理掉，避免重复或加载到旧代码。本地存储键没有改，所以用户的开关偏好会保留。
 
 7. **验证**：
-   - 左侧「插件」里出现 **像 Codex 那样的输入框自动补全**（English：Codex Like Composer Autocomplete），版本 `0.5.0`，状态运行中；
+   - 左侧「插件」里出现 **像 Codex 那样的输入框自动补全**（English：Codex Like Composer Autocomplete），版本 `0.5.1`，状态运行中；
    - 插件详情页的简短说明下方、包含的组件上方，直接有 **启用自动补全 / 按 Esc 忽略建议 / 打开会话时自动补全** 三个开关；
    - 输入框左侧工具行有 ✨ 按钮。
    - 可选自检：在插件目录运行 `node test/host.test.mjs` 与 `node test/client-smoke.test.mjs`。
@@ -111,7 +111,7 @@
 | 现象 | 处理 |
 |---|---|
 | 插件列表里看不到 / 还在显示旧名字 | 确认 profile 的 `dependencies`、`dsh.profile.bundles` 与 Junction 都指向新包名和新目录，然后**完全退出并重开** DSH |
-| 三个开关在设置里但没在插件详情页 | 旧版 Client bundle 或旧版 DSH：重启/刷新，确认运行的是 0.5.0；插件详情页应注册 `plugins.bundle.config` |
+| 三个开关在设置里但没在插件详情页 | 旧版 Client bundle 或旧版 DSH：重启/刷新，确认运行的是 0.5.1；插件详情页应注册 `plugins.bundle.config` |
 | 开关打开但一直不出灰字 | 输入框必须是空草稿；助手上一轮要正常完成；看输入框是否有 `⚠` 提示，或查 `/composer-autocomplete/status` 的 `error`。默认 `auto` 会用当前会话模型；若手动固定了 `provider` / `model`，按第 4 节核对 id 并重启 |
 | 空输入框出现 `⚠ 自动补全暂不可用：…` / ✨ 有红点 | 所有候选模型都调不通。提示里带错误码和试过的模型；按 `Esc` 可收起。按第 4 节检查 provider/model、登录状态、额度；改完重启 DSH |
 | 出现灰字但不是想要的风格 | 让用户到插件详情页或设置里调整开关即可，无需改代码 |

@@ -6,11 +6,13 @@
 
 A helper model guesses what you're about to type. `Tab` accepts; `Esc` is yours to configure.
 
-[![version](https://img.shields.io/badge/version-0.5.0-4f46e5?style=flat-square)](./package.json)
+[![version](https://img.shields.io/badge/version-0.5.1-4f46e5?style=flat-square)](./package.json)
 [![license](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](./LICENSE)
 [![deps](https://img.shields.io/badge/dependencies-0-0ea5e9?style=flat-square)](./package.json)
 
 [简体中文](./README.md) · English
+
+[📦 Download latest (Releases)](https://github.com/xKahnx/dsh-codex-like-composer-autocomplete/releases) · [📥 Install notes](./docs/INSTALL.md)
 
 </div>
 
@@ -72,7 +74,7 @@ After installing, please explain and ask me:
    $Link = "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\@local\dsh-codex-like-composer-autocomplete"
    New-Item -ItemType Junction -Path $Link -Target $Plugin
    ```
-4. **Fully quit and reopen DSH Desktop.** Under **Plugins** you should see **Codex Like Composer Autocomplete**, version `0.5.0`, running.
+4. **Fully quit and reopen DSH Desktop.** Under **Plugins** you should see **Codex Like Composer Autocomplete**, version `0.5.1`, running.
 
 </details>
 
@@ -88,7 +90,7 @@ If `plugin_manager` (Creator mode) or `dsh plugin add` is available, installing 
 > [!NOTE]
 > Back up `package.json`, `cordis.patch.yml` and `pnpm-lock.yaml` before editing the profile.  
 > **After updating the plugin**: a `client.js` change needs a page refresh / DSH reopen; an `index.js` change needs a DSH restart.  
-> **The repository is currently private**: to share, send the friend your Release ZIP, or add them as a collaborator / publish later.  
+> **The repository is public**: hand the repo URL to your DSH, or send a friend the Release ZIP directly.  
 > Full agent-facing checklist: [docs/INSTALL.md](./docs/INSTALL.md) (Chinese).
 
 ## 🎛 The three switches
