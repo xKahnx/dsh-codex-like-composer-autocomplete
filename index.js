@@ -159,6 +159,14 @@ export function apply(ctx, rawConfig = {}) {
 
   let disposed = false
   let enabled = false
+  // User preference (default ON): the first time a composer is seen for a
+  // session in this Host lifetime (opening/switching to any conversation,
+  // including after a restart), hydrate its latest completed exchange and
+  // predict once. Turning it OFF leaves only the per-completed-turn trigger.
+  // The Client sends the authoritative value with each poll (`onOpen=1|0`), so
+  // a stale Host default can never fire history prediction for a user who
+  // turned the option off; `/state` may also carry it.
+  let predictOnOpen = true
   let idSeq = 0
   /** @type {Map<string, {lastUser:string,lastAssistant:string,lastEvent:string,lastEventAt:number,completed:boolean,initialized:boolean,historyLoading:boolean,epoch:number,suggestion:null|{id:number,text:string,createdAt:number},status:'idle'|'generating'|'ready'|'error',error:string|null,token:null|symbol,abort:null|AbortController,timer:any,key:string,triedKey:string}>} */
   const states = new Map()
@@ -471,11 +479,15 @@ export function apply(ctx, rawConfig = {}) {
       let st = states.get(sid)
       if (enabled) {
         presence.set(sid, Date.now())
-        if (!st) st = stateOf(sid)
-        // A composer is open on this session right now: if this Host has not
-        // seen its events yet, read the log once and predict from it.
-        if (!st.initialized) ensureHistory(sid, st)
-        else maybeGenerate(sid, st)
+        const openParam = url.searchParams.get('onOpen')
+        const allowOpenPredict = openParam === null ? predictOnOpen : openParam !== '0'
+        if (allowOpenPredict) {
+          if (!st) st = stateOf(sid)
+          // A composer is open on this session right now: if this Host has not
+          // seen its events yet, read the log once and predict from it.
+          if (!st.initialized) ensureHistory(sid, st)
+          else maybeGenerate(sid, st)
+        }
       }
       sendJson(res, 200, {
         ok: true,
@@ -492,8 +504,9 @@ export function apply(ctx, rawConfig = {}) {
       const next = body.enabled
       if (!next && enabled) clearAll()
       enabled = next
+      if (typeof body.predictOnOpen === 'boolean') predictOnOpen = body.predictOnOpen
       log(enabled ? 'enabled by client' : 'disabled by client')
-      sendJson(res, 200, { ok: true, enabled })
+      sendJson(res, 200, { ok: true, enabled, predictOnOpen })
     })
 
     route('POST', '/composer-autocomplete/dismiss', async (req, res) => {
@@ -528,7 +541,7 @@ export function apply(ctx, rawConfig = {}) {
           present: present.includes(sid),
         })
       }
-      sendJson(res, 200, { ok: true, enabled, config: { provider: cfg.provider, model: cfg.model, maxOutputTokens, maxSuggestionChars, maxInputChars, timeoutMs }, present, sessions })
+      sendJson(res, 200, { ok: true, enabled, predictOnOpen, config: { provider: cfg.provider, model: cfg.model, maxOutputTokens, maxSuggestionChars, maxInputChars, timeoutMs }, present, sessions })
     })
 
     return disposers

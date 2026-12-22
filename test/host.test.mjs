@@ -117,10 +117,11 @@ function makeCaller(routes) {
   }
 }
 
-async function waitSettled(call, sid, timeoutMs = 1500) {
+async function waitSettled(call, sid, { timeoutMs = 1500, onOpen } = {}) {
   const started = Date.now()
   for (;;) {
-    const { json } = await call('/composer-autocomplete/suggestion', { query: { sessionId: sid } })
+    const query = onOpen === undefined ? { sessionId: sid } : { sessionId: sid, onOpen: String(onOpen) }
+    const { json } = await call('/composer-autocomplete/suggestion', { query })
     if (json.status === 'ready' || json.status === 'error') return json
     if (Date.now() - started > timeoutMs) throw new Error('timed out waiting for prediction')
     await sleep(10)
@@ -425,6 +426,86 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
   assert.equal(h.calls.length, 3)
   assert.ok(h.calls[2].messages[0].content[0].text.includes('换个角度说明'))
   disposeH()
+}
+
+// ---------- optional "predict when opening a session" preference ----------
+{
+  const history = {
+    optA: makeEvents([{ user: '优化一下这个函数', assistant: '这是优化后的版本。' }]),
+    optB: makeEvents([{ user: '写一个单元测试', assistant: '好的，测试如下。' }]),
+  }
+  const o = makeCtx({ replies: ['再加一个边界检查。', '帮我跑一下测试。', '实时回合后的预测。'], history })
+  const disposeO = apply(o.ctx, { provider: 'p', model: 'm', timeoutMs: 2000 })
+  const ocall = makeCaller(o.routes)
+
+  // default is ON; /state accepts the optional boolean and reports it back
+  let r = await ocall('/composer-autocomplete/status')
+  assert.equal(r.json.predictOnOpen, true, 'open-session prediction defaults to on')
+  r = await ocall('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: false } })
+  assert.equal(r.json.enabled, true)
+  assert.equal(r.json.predictOnOpen, false)
+  r = await ocall('/composer-autocomplete/status')
+  assert.equal(r.json.predictOnOpen, false)
+
+  // OFF: opening an unseen past session (polling with onOpen=0) never reads its
+  // log and never calls the model; Host state alone (no query) also stays off.
+  for (let i = 0; i < 3; i += 1) {
+    await ocall('/composer-autocomplete/suggestion', { query: { sessionId: 'optA', onOpen: '0' } })
+    await sleep(15)
+  }
+  await ocall('/composer-autocomplete/suggestion', { query: { sessionId: 'optA' } })
+  await sleep(25)
+  assert.equal(o.historyReads.length, 0, 'no history read while the option is off')
+  assert.equal(o.calls.length, 0, 'no model call while the option is off')
+  r = await ocall('/composer-autocomplete/suggestion', { query: { sessionId: 'optA', onOpen: '0' } })
+  assert.equal(r.json.status, 'idle')
+  assert.equal(r.json.suggestion, null)
+  r = await ocall('/composer-autocomplete/status')
+  assert.ok(r.json.present.includes('optA'), 'presence is still refreshed while the option is off')
+  assert.ok(!r.json.sessions.some((s) => s.sessionId === 'optA' && s.hasSuggestion))
+
+  // Turning the option on (authoritative per-poll onOpen=1) predicts the session
+  // that was opened while it was off.
+  const settledA = await waitSettled(ocall, 'optA', { onOpen: '1' })
+  assert.equal(settledA.status, 'ready')
+  assert.equal(settledA.suggestion.text, '再加一个边界检查。')
+  assert.deepEqual(o.historyReads, ['optA'])
+  assert.equal(o.calls.length, 1)
+  assert.ok(o.calls[0].messages[0].content[0].text.includes('优化一下这个函数'))
+
+  // Another unseen session stays untouched while polls carry onOpen=0.
+  await ocall('/composer-autocomplete/suggestion', { query: { sessionId: 'optB', onOpen: '0' } })
+  await sleep(25)
+  assert.deepEqual(o.historyReads, ['optA'], 'optB is not hydrated while off')
+  assert.equal(o.calls.length, 1)
+
+  // Turning the option back on via /state lets later polls hydrate optB.
+  r = await ocall('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true } })
+  assert.equal(r.json.predictOnOpen, true)
+  const settledB = await waitSettled(ocall, 'optB')
+  assert.equal(settledB.status, 'ready')
+  assert.equal(settledB.suggestion.text, '帮我跑一下测试。')
+  assert.deepEqual(o.historyReads, ['optA', 'optB'])
+  assert.equal(o.calls.length, 2)
+  const stillA = await ocall('/composer-autocomplete/suggestion', { query: { sessionId: 'optA', onOpen: '1' } })
+  assert.equal(stillA.json.suggestion.text, '再加一个边界检查。', 'optA keeps its own suggestion')
+
+  // Even with the option off, a live completed turn still predicts normally.
+  r = await ocall('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: false } })
+  assert.equal(r.json.predictOnOpen, false)
+  await ocall('/composer-autocomplete/suggestion', { query: { sessionId: 'liveWithPrefOff', onOpen: '0' } })
+  const session = { id: 'liveWithPrefOff' }
+  const emit = (event) => o.handlers.get('session/event')(session, event)
+  emit({ type: 'turn/start', data: { turn: 1 } })
+  emit({ type: 'user/message', data: { content: [{ type: 'text', text: '实时问题' }], source: { kind: 'user' } } })
+  emit({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '实时回答' }] } } })
+  emit({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  const settledLive = await waitSettled(ocall, 'liveWithPrefOff', { onOpen: '0' })
+  assert.equal(settledLive.status, 'ready')
+  assert.equal(settledLive.suggestion.text, '实时回合后的预测。')
+  assert.equal(o.calls.length, 3, 'turn/end prediction is unaffected by the open-session option')
+  assert.equal(o.historyReads.length, 2, 'live events need no history read')
+  disposeO()
 }
 
 // ---------- live session path: in-memory readEvents ----------

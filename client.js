@@ -32,7 +32,7 @@ window.__ModuleLoader__.load({
 
     const ZH = {
       toggleLabel: '自动补全',
-      toggleOffTitle: '自动补全：关（点击开启；开启后每轮回复结束或打开一个历史会话时会额外调用一次模型预测下一句）',
+      toggleOffTitle: '自动补全：关（点击开启；开启后每轮回复结束会额外调用一次模型预测下一句；还可选在打开会话时预测）',
       toggleOnTitle: '自动补全：开（空输入框里的灰色字就是建议；每个会话各自保留自己的建议；Tab 采纳，Esc 忽略；草稿删空会重现，发送或新一轮后才作废；点击关闭）',
       toggleOnAria: '自动补全已开启，点击关闭',
       toggleOffAria: '自动补全已关闭，点击开启',
@@ -40,16 +40,18 @@ window.__ModuleLoader__.load({
       settingsTitle: '自动补全',
       settingsGroup: '个性化',
       settingsEnableLabel: '启用自动补全',
-      settingsEnableDesc: '与输入框工具栏里的 ✨ 按钮是同一个开关。开启后，每轮助手回复结束以及首次打开一个历史会话（包括重启后）时，会额外调用一次模型预测下一句；每个会话的预测互相独立。',
+      settingsEnableDesc: '与输入框工具栏里的 ✨ 按钮是同一个开关。开启后，每轮助手回复结束时会额外调用一次模型预测下一句（“打开会话时预测”由下方单独控制）。',
       settingsEscLabel: '按 Esc 忽略建议',
       settingsEscDesc: '开启：灰字显示时按 Esc 立即销毁本轮建议，下一轮才重新预测。关闭：Esc 不处理自动补全，建议只在本轮发送消息或关闭开关时失效（更接近 Codex 的行为）。',
+      settingsOpenLabel: '打开会话时自动补全',
+      settingsOpenDesc: '开启：首次打开一个新会话或旧会话（包括重启 DSH 之后）时，读取该会话最后一轮完整的问答并预测一次，每个会话各自独立。关闭：只在每轮助手回复结束后预测。',
       settingsNote: '设置即时生效，保存在当前浏览器的本地存储里。',
       switchOn: '已开启',
       switchOff: '已关闭',
     }
     const EN = {
       toggleLabel: 'Autocomplete',
-      toggleOffTitle: 'Autocomplete: off (click to enable; a finished reply or opening a past session makes one extra helper-model call to predict your next message)',
+      toggleOffTitle: 'Autocomplete: off (click to enable; each finished reply makes one extra helper-model call to predict your next message; optionally also when opening a session)',
       toggleOnTitle: 'Autocomplete: on (grey text in the empty composer is the suggestion; each session keeps its own suggestion; Tab accepts, Esc dismisses; clearing the draft brings it back; it ends on send/next turn; click to turn off)',
       toggleOnAria: 'Autocomplete is on, click to turn off',
       toggleOffAria: 'Autocomplete is off, click to turn on',
@@ -57,9 +59,11 @@ window.__ModuleLoader__.load({
       settingsTitle: 'Autocomplete',
       settingsGroup: 'Personalization',
       settingsEnableLabel: 'Enable autocomplete',
-      settingsEnableDesc: 'The same switch as the ✨ button in the composer toolbar. When on, a finished assistant reply, or the first time you open a past session (also after a restart), makes one extra helper-model call to predict your next message. Each session keeps its own prediction.',
+      settingsEnableDesc: 'The same switch as the ✨ button in the composer toolbar. When on, each finished assistant reply makes one extra helper-model call to predict your next message (predicting on session open is controlled separately below).',
       settingsEscLabel: 'Esc dismisses the suggestion',
       settingsEscDesc: 'On: pressing Esc while the ghost suggestion is visible immediately discards it for this round. Off: Esc is left alone; the suggestion only ends when this turn is sent or the toggle is turned off (closer to Codex).',
+      settingsOpenLabel: 'Predict when opening a session',
+      settingsOpenDesc: 'On: the first time a new or past session is opened (including after restarting DSH), its latest completed human/assistant exchange is read and predicted once; each session keeps its own suggestion. Off: predict only after each completed assistant reply.',
       settingsNote: 'Changes apply immediately and are stored in this browser’s local storage.',
       switchOn: 'On',
       switchOff: 'Off',
@@ -98,12 +102,15 @@ window.__ModuleLoader__.load({
     let enabled = readEnabled()
     let sugRevision = 0
     function loadPrefs() {
-      const fallback = { escDismiss: true }
+      const fallback = { escDismiss: true, openSession: true }
       try {
         const raw = window.localStorage.getItem(PREFS_KEY)
         if (!raw) return fallback
         const parsed = JSON.parse(raw)
-        return { escDismiss: typeof parsed?.escDismiss === 'boolean' ? parsed.escDismiss : true }
+        return {
+          escDismiss: typeof parsed?.escDismiss === 'boolean' ? parsed.escDismiss : true,
+          openSession: typeof parsed?.openSession === 'boolean' ? parsed.openSession : true,
+        }
       } catch { return fallback }
     }
     let prefs = loadPrefs()
@@ -135,11 +142,13 @@ window.__ModuleLoader__.load({
 
     function warn(...args) { try { console.warn('[composer-autocomplete]', ...args) } catch { /* ignore */ } }
 
-    function pushEnabledState(value) {
+    function pushEnabledState(value, openSession) {
+      const body = { enabled: Boolean(value) }
+      if (typeof openSession === 'boolean') body.predictOnOpen = openSession
       try {
         fetch(API + '/state', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ enabled: Boolean(value) }),
+          body: JSON.stringify(body),
         }).catch(() => {})
       } catch { /* ignore */ }
     }
@@ -198,7 +207,7 @@ window.__ModuleLoader__.load({
       try { window.localStorage.setItem(ENABLED_KEY, enabled ? '1' : '0') } catch { /* ignore */ }
       if (!enabled) clearLocalSuggestions()
       notifyEnabled()
-      pushEnabledState(enabled)
+      pushEnabledState(enabled, prefs.openSession)
     }
 
     function dismissSuggestion(sid) {
@@ -268,13 +277,20 @@ window.__ModuleLoader__.load({
     function makeToggle(t) {
       return function ComposerAutocompleteToggle(props) {
         const on = useEnabled()
+        const current = usePrefs()
+        // Per-browser preference: also predict the first time a composer is
+        // seen for a session in this DSH run (opening/switching conversations,
+        // including after a restart). Sent with every poll so the Host never
+        // has to guess it from a stale default.
+        const openSession = current.openSession !== false
         const sid = props.sessionId
         const title = on ? t('toggleOnTitle') : t('toggleOffTitle')
 
-        // Tell the Host our persisted state whenever the toggle or session changes.
+        // Tell the Host our persisted state whenever the toggle, session or
+        // the open-session preference changes.
         useEffect(() => {
-          pushEnabledState(on)
-        }, [on, sid])
+          pushEnabledState(on, openSession)
+        }, [on, sid, openSession])
 
         // Poll while ON: refreshes presence and syncs the Host's suggestion
         // for this session into the shared store.
@@ -286,11 +302,11 @@ window.__ModuleLoader__.load({
           const tick = async () => {
             ctrl = new AbortController()
             try {
-              const res = await fetch(API + '/suggestion?sessionId=' + encodeURIComponent(sid), { cache: 'no-store', signal: ctrl.signal })
+              const res = await fetch(API + '/suggestion?sessionId=' + encodeURIComponent(sid) + '&onOpen=' + (openSession ? '1' : '0'), { cache: 'no-store', signal: ctrl.signal })
               if (!res.ok) throw new Error('HTTP ' + res.status)
               const j = await res.json()
               if (dead || !j || !j.ok) return
-              if (typeof j.enabled === 'boolean' && j.enabled !== enabled) pushEnabledState(enabled)
+              if (typeof j.enabled === 'boolean' && j.enabled !== enabled) pushEnabledState(enabled, openSession)
               if (j.suggestion && typeof j.suggestion.text === 'string') updateSuggestion(sid, j.suggestion)
               else updateSuggestion(sid, null)
             } catch (error) {
@@ -305,7 +321,7 @@ window.__ModuleLoader__.load({
             if (timer) clearTimeout(timer)
             if (ctrl) ctrl.abort()
           }
-        }, [on, sid])
+        }, [on, sid, openSession])
 
         return h(React.Fragment, null,
           h('style', { key: 'css' }, CSS),
@@ -398,6 +414,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dsh-ca-card', style: SETTINGS_STYLE.card },
               row(t('settingsEnableLabel'), t('settingsEnableDesc'), switchButton(on, t('settingsEnableLabel'), () => setEnabled(!enabled)), true),
               row(t('settingsEscLabel'), t('settingsEscDesc'), switchButton(current.escDismiss, t('settingsEscLabel'), () => setPref('escDismiss', !prefs.escDismiss)), false),
+              row(t('settingsOpenLabel'), t('settingsOpenDesc'), switchButton(current.openSession !== false, t('settingsOpenLabel'), () => setPref('openSession', !(prefs.openSession !== false))), false),
             ),
           ),
           h('p', { className: 'dsh-ca-note', style: SETTINGS_STYLE.note }, t('settingsNote')),
@@ -487,6 +504,14 @@ window.__ModuleLoader__.load({
           name: 'settings.section.icon', id: 'composer-autocomplete', order: 5,
           label: () => t('settingsNav'), locale: NS,
         }, SettingsIcon))
+        // Bundle detail page (the Plugins page the user lands on after picking
+        // the bundle): render the same switches directly there, between the
+        // short bundle detail and the component rows — no drill-down into the
+        // row page and no scrolling past the README to find them.
+        const BundleConfig = (props) => (props && props.view === 'page' ? h(SettingsPage, null) : null)
+        ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
+          name: 'plugins.bundle.config', key: '@local/dsh-composer-autocomplete', locale: NS,
+        }, BundleConfig))
       },
     }
   },

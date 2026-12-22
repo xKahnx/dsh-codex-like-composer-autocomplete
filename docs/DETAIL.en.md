@@ -1,0 +1,8 @@
+**Next-message prediction**: when enabled, each completed assistant reply triggers one small helper-model call that predicts what you are likely to type next, shown as grey ghost text in the empty composer. `Tab` fills the draft without sending; `Esc` can optionally dismiss it.
+
+- **Use the switches right below (Autocomplete → Personalization)** — no need to open the component page.
+- **Enable autocomplete**: master switch, shared with the ✨ button in the composer toolbar.
+- **Esc dismisses the suggestion**: turn it off to leave `Esc` to DSH; the suggestion then ends on send or when the master switch is turned off.
+- **Predict when opening a session** (default on): the first time any new or past session is opened in a DSH run — including after a restart — its latest completed exchange is read and predicted once. Each session keeps its own suggestion. When off, prediction happens only after each completed assistant reply.
+
+Only the latest human/assistant exchange's plain text is sent to the configured provider/model; suggestions are never written to session logs. Each session's first open per DSH run makes one extra model call. Full install, configuration and privacy notes are in `README.md` in the project folder.
