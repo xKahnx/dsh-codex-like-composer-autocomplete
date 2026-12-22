@@ -1,4 +1,4 @@
-**Codex-style Composer Autocomplete**: when enabled, each completed assistant reply triggers one small helper-model call that predicts what you are likely to type next, shown as grey ghost text in the empty composer. `Tab` fills the draft without sending; `Esc` can optionally dismiss it.
+**Codex Like Composer Autocomplete**: when enabled, each completed assistant reply triggers one small helper-model call that predicts what you are likely to type next, shown as grey ghost text in the empty composer. `Tab` fills the draft without sending; `Esc` can optionally dismiss it.
 
 - **Use the switches right below (Autocomplete → Personalization)** — no need to open the component page.
 - **Enable autocomplete**: master switch, shared with the ✨ button in the composer toolbar.

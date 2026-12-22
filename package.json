@@ -1,9 +1,9 @@
 {
   "name": "@local/dsh-composer-autocomplete",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "type": "module",
-  "description": "像 Codex 那样的输入框自动补全（Codex-style Composer Autocomplete）：每轮回复结束或打开历史会话时用辅助 LLM 预测下一句，空草稿时以幽灵文本显示；每个会话独立保留建议，Tab 采纳、Esc 可忽略，带设置页开关。",
+  "description": "像 Codex 那样的输入框自动补全（Codex Like Composer Autocomplete）：每轮回复结束或打开历史会话时用辅助 LLM 预测下一句，空草稿时以幽灵文本显示；每个会话独立保留建议，Tab 采纳、Esc 可忽略，带设置页开关。",
   "license": "MIT",
   "icon": "./icon.svg",
   "exports": {
