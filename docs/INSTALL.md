@@ -15,9 +15,9 @@
 ## 1. 前提与环境
 
 - 目标：**Windows 版 DSH Desktop**（2026-12 构建，Web UI 上开发验证）。profile 目录通常是 `%USERPROFILE%\.dsh\profiles\desktop`。
-- 插件包名：`@local/dsh-codex-like-composer-autocomplete`，版本 `0.4.3`。
+- 插件包名：`@local/dsh-codex-like-composer-autocomplete`，版本 `0.5.0`。
 - **零第三方依赖**：Host 只用 Node 内置模块，Client 只从浏览器模块表取 `react`。不需要 `npm install`，不需要构建步骤，不要修改 DSH 安装目录本身。
-- 仓库目前为**私人仓库**。如果用户拿到的是仓库链接但无法访问，请让用户提供 `Releases` 里的附件 `dsh-codex-like-composer-autocomplete-0.4.3.zip`，或让对方把自己的 GitHub 账号加为协作者。
+- 仓库目前为**私人仓库**。如果用户拿到的是仓库链接但无法访问，请让用户提供 `Releases` 里的附件 `dsh-codex-like-composer-autocomplete-0.5.0.zip`，或让对方把自己的 GitHub 账号加为协作者。
 - 运行测试需要 Node.js 18+（可选）。
 
 ## 2. 安装步骤
@@ -50,7 +50,7 @@
 6. **如果用户以前装过旧名字**（`@local/dsh-composer-autocomplete`、`@local/codex-like-composer-autocomplete` 或旧目录联接），请先让用户确认，再把旧条目从 `dependencies`、`dsh.profile.bundles` 和 `node_modules\@local\` 中清理掉，避免重复或加载到旧代码。本地存储键没有改，所以用户的开关偏好会保留。
 
 7. **验证**：
-   - 左侧「插件」里出现 **像 Codex 那样的输入框自动补全**（English：Codex Like Composer Autocomplete），版本 `0.4.3`，状态运行中；
+   - 左侧「插件」里出现 **像 Codex 那样的输入框自动补全**（English：Codex Like Composer Autocomplete），版本 `0.5.0`，状态运行中；
    - 插件详情页的简短说明下方、包含的组件上方，直接有 **启用自动补全 / 按 Esc 忽略建议 / 打开会话时自动补全** 三个开关；
    - 输入框左侧工具行有 ✨ 按钮。
    - 可选自检：在插件目录运行 `node test/host.test.mjs` 与 `node test/client-smoke.test.mjs`。
@@ -69,21 +69,55 @@
 
 说明时请同时提到：
 
-- **开销**：总开关打开后，每完成一轮助手回复产生一次额外模型调用；「打开会话时自动补全」也开着时，每个会话在每次 DSH 启动后的首次打开再产生一次。金额取决于用户配置的模型，通常很少，但会累计。
-- **默认模型路由**：`cordis.patch.yml` 里默认 `provider: deepseek-account`、`model: deepseek-flash` 是作者本机的 DeepSeek 账号路由。如果用户 DSH 的 provider / model 名称不同，需要改成用户能正常对话调用的模型，并重启 DSH，否则不会出现建议。
-- **隐私**：只有最近一轮真人提问与助手回复的纯文本会发给配置的模型；不读取 reasoning、工具参数、图片或其他会话，也不会写入会话日志。
+- **开销**：总开关打开后，每完成一轮助手回复产生一次额外模型调用；「打开会话时自动补全」也开着时，每个会话在每次 DSH 启动后的首次打开再产生一次。金额取决于选中的模型（默认 `auto` 跟随当前会话模型），通常很少，但会累计；想省可以固定一个便宜的小模型。
+- **自动选择模型**：默认 `provider: auto`、`model: auto`，**不需要登录 DeepSeek 账号**——只要 DSH 能正常聊天，插件就用当前会话在用的模型（从会话的 `model/selection` / 请求头得知，重启后从日志恢复）；没有记录时，从 DSH 模型目录里挑轻量的文本模型。若用户固定了 `provider/model` 但调不通，会自动回退到当前会话模型和目录里的其他候选，最多试 4 个。
+- **失败提示**：全部候选都失败时，空输入框会显示 `⚠ 自动补全暂不可用：<原因>`，工具栏 ✨ 上有一个红点；按 `Esc` 可收起提示。详细信息在 `GET /composer-autocomplete/status`（看 `resolved`、`sessionModel`、`error`）和 DSH 日志里。
+- **隐私**：只有最近一轮真人提问与助手回复的纯文本会发给最终选中的模型；不读取 reasoning、工具参数、图片或其他会话，也不会写入会话日志。API key 只存在用户自己的 DSH 模型配置里，插件不接触。
 
-## 4. 常见问题
+## 4. 非 deepseek-account 用户：怎么改 provider / model
+
+插件**不要求**用户登录 DeepSeek 账号。但如果你想手动指定模型（例如想固定一个更便宜的、或用的是第三方 / 中转 / 本地模型），按下面做：
+
+1. **找到要改的文件**：插件目录（DSH 的 `link:` 指向的**实际文件夹**，不是 profile 的 `node_modules` 联接）里的 `cordis.patch.yml`。
+2. 打开它，找到 `config:`，把 `provider` 和 `model` 改成**具体值**（两者都填；只填一个而另一个留 `auto` 虽然支持，但不推荐）：
+
+   ```yaml
+   - insert:
+       - id: composer-autocomplete
+         name: '@local/dsh-codex-like-composer-autocomplete'
+         config:
+           provider: <你的 provider id>   # 改成具体值
+           model: <你的 model id>         # 改成具体值
+           maxOutputTokens: 512           # 爱先思考的模型可适当调大
+           maxSuggestionChars: 120
+           maxInputChars: 3600
+           timeoutMs: 25000
+   ```
+
+3. **这两个值怎么填**：
+   - `provider` 是用户 DSH 里模型路由的 **provider id**（在你的 DSH 模型设置 / 模型选择器里显示的提供商标识），填它本身，**不是**官网域名、也不是 API 地址。
+   - `model` 是那个 provider 下**真实可调用的 model id**（就是平时聊天选用模型时的标识）。不要凭猜测写名字；照 DSH 模型设置里的原样抄。
+   - 如果不知道自己 DSH 的 id，先**什么都别改，保持 `auto`**：插件会自动用当前会话正在用的模型，通常无需任何配置。
+   - API key / 登录凭证仍然填在用户 DSH 自己的模型或提供商设置里（加密存储），插件不读取、不保存，也不要写进 `cordis.patch.yml`。
+4. **保存后完全重启 DSH Desktop**（改了 Host 配置只刷新页面不够）。
+5. **验证**：打开「启用自动补全」，完成一轮对话看是否出现灰字。若仍不行：
+   - 看空输入框的 `⚠` 提示（包含错误码与尝试过的模型；按 `Esc` 收起）；
+   - 或打开 `GET /composer-autocomplete/status`：`sessions[].error` 是错误原因，`resolved` 是实际成功的模型及来源（`config` / `session` / `catalog`），`sessionModel` 是当前会话记录的模型；
+   - 常见错误码：`NO_ADAPTER`（没有这个 provider 路由 / provider id 写错）、`MISSING_CREDENTIAL` / `AUTH`（没登录、key 无效或过期）、`ACCOUNT_QUOTA` / `RATE_LIMIT`（额度不足或限流）、`NO_MODEL`（没找到可用模型）。`EMPTY` 不是错误，是模型认为没有值得预测的下一句。
+   - 对于第三方/本地模型：确保用户 DSH 本身能正常对话调用它；有些推理模型会先消耗很多 token 思考，如果总是没有文字建议，把 `maxOutputTokens` 调到 `1024` 左右再重启。
+
+## 5. 常见问题
 
 | 现象 | 处理 |
 |---|---|
 | 插件列表里看不到 / 还在显示旧名字 | 确认 profile 的 `dependencies`、`dsh.profile.bundles` 与 Junction 都指向新包名和新目录，然后**完全退出并重开** DSH |
-| 三个开关在设置里但没在插件详情页 | 旧版 Client bundle 或旧版 DSH：重启/刷新，确认运行的是 0.4.3；插件详情页应注册 `plugins.bundle.config` |
-| 开关打开但一直不出灰字 | 输入框必须是空草稿；助手上一轮要正常完成；检查 `cordis.patch.yml` 里的 `provider` / `model` 是否是你的 DSH 能调用的 |
+| 三个开关在设置里但没在插件详情页 | 旧版 Client bundle 或旧版 DSH：重启/刷新，确认运行的是 0.5.0；插件详情页应注册 `plugins.bundle.config` |
+| 开关打开但一直不出灰字 | 输入框必须是空草稿；助手上一轮要正常完成；看输入框是否有 `⚠` 提示，或查 `/composer-autocomplete/status` 的 `error`。默认 `auto` 会用当前会话模型；若手动固定了 `provider` / `model`，按第 4 节核对 id 并重启 |
+| 空输入框出现 `⚠ 自动补全暂不可用：…` / ✨ 有红点 | 所有候选模型都调不通。提示里带错误码和试过的模型；按 `Esc` 可收起。按第 4 节检查 provider/model、登录状态、额度；改完重启 DSH |
 | 出现灰字但不是想要的风格 | 让用户到插件详情页或设置里调整开关即可，无需改代码 |
 | 用户想彻底卸载 | 移除 profile `dependencies` 与 `dsh.profile.bundles` 里的 `@local/dsh-codex-like-composer-autocomplete`，删除 `node_modules\@local\` 下对应 Junction，重启；可选删除插件目录 |
 
-## 5. 更新插件后
+## 6. 更新插件后
 
 - 改了 `client.js` / 说明文档：刷新页面或重开 DSH Desktop；
 - 改了 `index.js` / `cordis.patch.yml` / `locale`：重启 DSH Desktop。

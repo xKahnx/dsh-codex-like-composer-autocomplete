@@ -19,9 +19,13 @@
  */
 
 const DEFAULTS = {
-  provider: 'deepseek-account',
-  model: 'deepseek-flash',
-  maxOutputTokens: 320,
+  // 'auto': resolve the helper model per call — the session's own current
+  // model first, then a cheap chat-like model from the Host's model catalog.
+  // Set both to a concrete provider/model id to pin one (auto is still used
+  // as a fallback if the pinned route cannot be called).
+  provider: 'auto',
+  model: 'auto',
+  maxOutputTokens: 512,
   maxSuggestionChars: 120,
   maxInputChars: 3600,
   timeoutMs: 25000,
@@ -146,6 +150,30 @@ export function pickLastExchange(events) {
   return { user, assistant, completed }
 }
 
+/**
+ * The last model selection recorded in a session log: `model/selection`
+ * events and per-request `request/header` configs both name provider + model.
+ * Used to follow the model the conversation itself is using.
+ */
+export function pickSessionModel(events) {
+  let model = null
+  for (const ev of Array.isArray(events) ? events : []) {
+    if (!ev || typeof ev.type !== 'string') continue
+    if (ev.type === 'model/selection') {
+      const d = ev.data
+      if (d && typeof d.provider === 'string' && d.provider && typeof d.model === 'string' && d.model) {
+        model = { provider: d.provider, model: d.model }
+      }
+    } else if (ev.type === 'request/header') {
+      const c = ev.data?.header?.config
+      if (c && typeof c.provider === 'string' && c.provider && typeof c.model === 'string' && c.model) {
+        model = { provider: c.provider, model: c.model }
+      }
+    }
+  }
+  return model
+}
+
 export const name = 'composer-autocomplete'
 export const inject = ['llm', 'webServer']
 
@@ -168,7 +196,7 @@ export function apply(ctx, rawConfig = {}) {
   // turned the option off; `/state` may also carry it.
   let predictOnOpen = true
   let idSeq = 0
-  /** @type {Map<string, {lastUser:string,lastAssistant:string,lastEvent:string,lastEventAt:number,completed:boolean,initialized:boolean,historyLoading:boolean,epoch:number,suggestion:null|{id:number,text:string,createdAt:number},status:'idle'|'generating'|'ready'|'error',error:string|null,token:null|symbol,abort:null|AbortController,timer:any,key:string,triedKey:string}>} */
+  /** @type {Map<string, {lastUser:string,lastAssistant:string,lastEvent:string,lastEventAt:number,completed:boolean,initialized:boolean,historyLoading:boolean,epoch:number,sessionModel:null|{provider:string,model:string},resolved:null|{provider:string,model:string,source:string},suggestion:null|{id:number,text:string,createdAt:number},status:'idle'|'generating'|'ready'|'error',error:string|null,token:null|symbol,abort:null|AbortController,timer:any,key:string,triedKey:string}>} */
   const states = new Map()
   const presence = new Map()
 
@@ -188,6 +216,7 @@ export function apply(ctx, rawConfig = {}) {
       // epoch: bumped by every live event; a history read that raced with a
       //   new turn is discarded instead of overwriting live state.
       completed: false, initialized: false, historyLoading: false, epoch: 0,
+      sessionModel: null, resolved: null,
       suggestion: null, status: 'idle', error: null,
       token: null, abort: null, timer: null, key: '', triedKey: '',
     }
@@ -227,6 +256,7 @@ export function apply(ctx, rawConfig = {}) {
       st.error = null
       st.key = ''
       st.triedKey = ''
+      st.resolved = null
     }
   }
 
@@ -287,6 +317,8 @@ export function apply(ctx, rawConfig = {}) {
           st.lastUser = hx.user
           st.lastAssistant = hx.assistant
           st.completed = hx.completed
+          const recordedModel = pickSessionModel(events)
+          if (recordedModel) st.sessionModel = recordedModel
           if (hx.user || hx.assistant) {
             st.lastEvent = 'history'
             st.lastEventAt = Date.now()
@@ -302,12 +334,109 @@ export function apply(ctx, rawConfig = {}) {
       .finally(() => { st.historyLoading = false })
   }
 
+  // ---- helper-model resolution -------------------------------------------------
+
+  const isAutoValue = (value) => {
+    const s = String(value ?? '').trim().toLowerCase()
+    return s === '' || s === 'auto'
+  }
+
+  // Model catalog from the Host's own LLM service. Cached briefly so opening
+  // several sessions in a row does not re-list every provider each time.
+  let catalogCache = { at: 0, items: [] }
+  function boundedCall(promise, ms = 1500) {
+    let timer
+    return Promise.race([
+      Promise.resolve(promise),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('catalog lookup timed out')), ms) }),
+    ]).finally(() => clearTimeout(timer))
+  }
+  async function loadModelCatalog() {
+    const ttl = catalogCache.items.length ? 60000 : 15000
+    if (catalogCache.at && Date.now() - catalogCache.at < ttl) return catalogCache.items
+    const items = []
+    const llm = ctx.llm
+    if (llm && typeof llm.listProviders === 'function' && typeof llm.listModels === 'function') {
+      let providers = []
+      try { providers = await boundedCall(llm.listProviders()) } catch { providers = [] }
+      for (const prov of Array.isArray(providers) ? providers : []) {
+        if (!prov || typeof prov.id !== 'string' || !prov.id) continue
+        try {
+          const models = await boundedCall(llm.listModels(prov.id))
+          for (const m of Array.isArray(models) ? models : []) {
+            if (m && typeof m.id === 'string' && m.id) items.push({ provider: prov.id, id: m.id, name: String(m.name || m.id) })
+          }
+        } catch { /* this provider's catalog is unavailable; skip it */ }
+      }
+    }
+    catalogCache = { at: Date.now(), items }
+    return items
+  }
+
+  // Heuristic for the automatic fallback: prefer light chat models, avoid
+  // non-text models (embeddings, speech, image generators, rerankers, ...).
+  function catalogScore(item) {
+    const text = (item.id + ' ' + item.name).toLowerCase()
+    let score = 0
+    if (/(embed|rerank|moderation|whisper|tts|speech|audio|realtime|image|video|dall|flux|sora|imagen)/.test(text)) return -1000
+    if (/(flash|mini|lite|light|small|haiku|nano|turbo|instant|fast)/.test(text)) score += 30
+    if (/(^|[^a-z])chat([^a-z]|$)/.test(text)) score += 12
+    if (/(reason|thinking|pro\b|opus|max\b|ultra)/.test(text)) score -= 12
+    if (item.provider === 'deepseek-account') score += 4
+    return score
+  }
+
+  /**
+   * Ordered helper-model candidates for one session:
+   *   1. an explicit configured provider/model pair (if both are not 'auto');
+   *   2. the model this session is actually using (tracked from live
+   *      `model/selection` / `request/header` events or read from its log);
+   *   3. cheap chat-like models from the Host's catalog, respecting any
+   *      half-explicit provider/model constraint.
+   * Each candidate is tried in order until one returns text.
+   */
+  async function resolveCandidates(st) {
+    const autoP = isAutoValue(cfg.provider)
+    const autoM = isAutoValue(cfg.model)
+    const explicit = !autoP && !autoM
+    const out = []
+    const seen = new Set()
+    const add = (provider, model, source) => {
+      if (!provider || !model || out.length >= 4) return
+      const k = provider + '\u0000' + model
+      if (seen.has(k)) return
+      seen.add(k)
+      out.push({ provider, model, source })
+    }
+    if (explicit) add(cfg.provider, cfg.model, 'config')
+    const sm = st.sessionModel
+    if (sm) {
+      const fits = (autoP || sm.provider === cfg.provider) && (autoM || sm.model === cfg.model)
+      if (fits || explicit) add(sm.provider, sm.model, 'session')
+    }
+    const catalog = await loadModelCatalog()
+    const ranked = catalog
+      .filter((m) => (autoP || m.provider === cfg.provider) && (autoM || m.id === cfg.model))
+      .filter((m) => catalogScore(m) > -1000)
+      .sort((a, b) => catalogScore(b) - catalogScore(a))
+    for (const m of ranked) add(m.provider, m.id, 'catalog')
+    if (!out.length && sm) add(sm.provider, sm.model, 'session')
+    return out
+  }
+
+  function describeError(err) {
+    const failure = err && typeof err === 'object' ? (err.failure || {}) : {}
+    const code = String(err?.code || failure.code || '').trim()
+    const message = String(err?.message || failure.message || err || 'unknown error')
+    return { code, message, text: code && !message.includes(code) ? code + ': ' + message : message }
+  }
+
   async function generate(st, sid) {
     const token = Symbol('prediction')
     const key = keyFor(st)
     st.token = token
     st.key = key
-    // One attempt per exchange. A failed or empty attempt stays failed until
+    // One attempt per exchange. A failed or empty attempt stays settled until
     // the exchange changes (new turn/end), the user re-enables the toggle, or
     // the session is dismissed/reopened with fresh live state — polling GETs
     // must never turn into an unbounded retry loop.
@@ -315,6 +444,7 @@ export function apply(ctx, rawConfig = {}) {
     st.status = 'generating'
     st.error = null
     st.suggestion = null
+    st.resolved = null
 
     const controller = new AbortController()
     st.abort = controller
@@ -323,65 +453,127 @@ export function apply(ctx, rawConfig = {}) {
     st.timer = timer
     const signal = controller.signal
     const isCurrent = () => !disposed && st.token === token
+    const failures = []
+    let succeeded = false
+    let completedEmpty = false
 
     try {
       const input = buildPredictionInput(st)
-      if (!ctx.llm || typeof ctx.llm.prepareCall !== 'function') throw new Error('LLM service is unavailable')
-      const call = await ctx.llm.prepareCall(
-        { provider: cfg.provider, model: cfg.model, maxTokens: maxOutputTokens },
-        signal,
-        (controls, model) => {
-          const effort = model?.reasoning?.efforts?.[0]?.id
-          return effort === undefined ? controls : { ...controls, reasoningEffort: effort }
-        },
-      )
-      const options = {
-        ...call.config,
-        messages: [{ role: 'user', content: [{ type: 'text', text: input }] }],
-        system: SYSTEM_PROMPT,
-        signal,
+      if (!ctx.llm || typeof ctx.llm.prepareCall !== 'function') {
+        const e = new Error('LLM service is unavailable')
+        e.code = 'LLM_UNAVAILABLE'
+        throw e
       }
-      let raw = ''
-      let finish = null
-      for await (const chunk of call.stream(options)) {
-        if (chunk?.type === 'text-delta') raw += chunk.text || ''
-        else if (chunk?.type === 'finish') finish = chunk.reason
+      const candidates = await resolveCandidates(st)
+      if (!candidates.length) {
+        const e = new Error('no usable model found; configure provider/model in cordis.patch.yml')
+        e.code = 'NO_MODEL'
+        throw e
       }
-      clearTimeout(timer)
-      if (st.timer === timer) st.timer = null
-      if (st.abort === controller) st.abort = null
+      for (const cand of candidates) {
+        if (!isCurrent()) return
+        if (timedOut || signal.aborted) break
+        try {
+          const call = await ctx.llm.prepareCall(
+            { provider: cand.provider, model: cand.model, maxTokens: maxOutputTokens },
+            signal,
+            (controls, model) => {
+              const effort = model?.reasoning?.efforts?.[0]?.id
+              return effort === undefined ? controls : { ...controls, reasoningEffort: effort }
+            },
+          )
+          const options = {
+            ...call.config,
+            messages: [{ role: 'user', content: [{ type: 'text', text: input }] }],
+            system: SYSTEM_PROMPT,
+            signal,
+          }
+          let raw = ''
+          let finish = null
+          for await (const chunk of call.stream(options)) {
+            if (!isCurrent()) return
+            if (chunk?.type === 'text-delta') raw += chunk.text || ''
+            else if (chunk?.type === 'finish') finish = chunk.reason
+          }
+          if (!isCurrent()) return
+          if (finish && typeof finish === 'object' && finish.kind !== 'stop' && finish.kind !== 'max-tokens') {
+            const failure = finish.failure || {}
+            const e = new Error(failure.message || `helper call ended with ${finish.kind}`)
+            e.code = failure.code || finish.kind
+            throw e
+          }
+          if (timedOut) {
+            const e = new Error(`prediction timed out after ${timeoutMs} ms`)
+            e.code = 'TIMEOUT'
+            throw e
+          }
+          const text = cleanSuggestion(raw, maxSuggestionChars)
+          if (!text) {
+            completedEmpty = true
+            log('empty suggestion from candidate', { sessionId: sid, provider: cand.provider, model: cand.model, source: cand.source })
+            continue
+          }
+          succeeded = true
+          st.token = null
+          st.resolved = { provider: cand.provider, model: cand.model, source: cand.source }
+          st.suggestion = { id: ++idSeq, text, createdAt: Date.now() }
+          st.status = 'ready'
+          st.error = null
+          log('suggestion ready', { sessionId: sid, chars: Array.from(text).length, provider: cand.provider, model: cand.model, source: cand.source })
+          break
+        } catch (err) {
+          if (!isCurrent()) return
+          if (signal.aborted && !timedOut) {
+            st.token = null
+            st.status = 'idle'
+            st.suggestion = null
+            return
+          }
+          if (timedOut) {
+            failures.push({ cand, code: 'TIMEOUT', text: `timed out after ${timeoutMs} ms` })
+            break
+          }
+          const info = describeError(err)
+          failures.push({ cand, ...info })
+          warn('helper candidate failed', { sessionId: sid, provider: cand.provider, model: cand.model, error: info.text })
+          continue
+        }
+      }
       if (!isCurrent()) return
-      if (finish && typeof finish === 'object' && finish.kind !== 'stop' && finish.kind !== 'max-tokens') {
-        const failure = finish.failure || {}
-        throw new Error(failure.message || `helper call ended with ${finish.kind}`)
-      }
-      if (timedOut) throw new Error(`prediction timed out after ${timeoutMs} ms`)
-      const text = cleanSuggestion(raw, maxSuggestionChars)
+      if (succeeded) return
       st.token = null
-      if (!text) {
+      if (completedEmpty) {
+        // A model answered normally but chose to say nothing (the prompt asks
+        // for an empty string when there is no useful prediction).
         st.status = 'idle'
         st.error = null
         log('empty suggestion; nothing to show', { sessionId: sid })
         return
       }
-      st.suggestion = { id: ++idSeq, text, createdAt: Date.now() }
-      st.status = 'ready'
-      log('suggestion ready', { sessionId: sid, chars: Array.from(text).length })
+      if (failures.length) {
+        const tried = failures.map((f) => `${f.cand.provider}/${f.cand.model}`).join(', ')
+        st.status = 'error'
+        st.error = `${failures[0].text} (tried ${tried})`
+        warn('prediction failed', { sessionId: sid, error: st.error })
+        return
+      }
+      st.status = 'idle'
     } catch (err) {
-      clearTimeout(timer)
-      if (st.timer === timer) st.timer = null
-      if (st.abort === controller) st.abort = null
       if (!isCurrent()) return
       st.token = null
-      if (controller.signal.aborted && !timedOut) {
+      if (signal.aborted && !timedOut) {
         // Cancelled because of turn/toggle/session state change; stay quiet.
         st.status = 'idle'
         st.suggestion = null
         return
       }
       st.status = 'error'
-      st.error = timedOut ? `timed out after ${timeoutMs} ms` : String(err?.message || err)
+      st.error = timedOut ? `timed out after ${timeoutMs} ms` : describeError(err).text
       warn('prediction failed', { sessionId: sid, error: st.error })
+    } finally {
+      clearTimeout(timer)
+      if (st.timer === timer) st.timer = null
+      if (st.abort === controller) st.abort = null
     }
   }
 
@@ -404,6 +596,19 @@ export function apply(ctx, rawConfig = {}) {
     st.epoch += 1
     st.lastEvent = event.type
     st.lastEventAt = Date.now()
+    // Follow the model this conversation itself is using. Both the durable
+    // selection event and each request header name a concrete provider/model.
+    if (event.type === 'model/selection') {
+      const d = event.data
+      if (d && typeof d.provider === 'string' && d.provider && typeof d.model === 'string' && d.model) {
+        st.sessionModel = { provider: d.provider, model: d.model }
+      }
+    } else if (event.type === 'request/header') {
+      const c = event.data?.header?.config
+      if (c && typeof c.provider === 'string' && c.provider && typeof c.model === 'string' && c.model) {
+        st.sessionModel = { provider: c.provider, model: c.model }
+      }
+    }
 
     switch (event.type) {
       case 'turn/start': {
@@ -514,14 +719,21 @@ export function apply(ctx, rawConfig = {}) {
       const sid = typeof body?.sessionId === 'string' ? body.sessionId : ''
       if (!sid) { sendJson(res, 400, { ok: false, error: 'sessionId is required' }); return }
       const st = states.get(sid)
-      if (st && st.status !== 'generating' && st.suggestion) {
-        if (body.id === undefined || body.id === null || body.id === st.suggestion.id) {
-          st.suggestion = null
+      if (st && st.status !== 'generating') {
+        if (st.suggestion) {
+          if (body.id === undefined || body.id === null || body.id === st.suggestion.id) {
+            st.suggestion = null
+            st.status = 'idle'
+            st.error = null
+            st.resolved = null
+            st.key = ''
+            // Keep triedKey: the dismissed exchange must not be re-predicted by
+            // the next poll. A new turn/start clears it.
+          }
+        } else if (st.status === 'error') {
+          // Esc on the inline error hint clears it until the next turn/toggle.
           st.status = 'idle'
           st.error = null
-          st.key = ''
-          // Keep triedKey: the dismissed exchange must not be re-predicted by
-          // the next poll. A new turn/start clears it.
         }
       }
       sendJson(res, 200, { ok: true })
@@ -538,6 +750,7 @@ export function apply(ctx, rawConfig = {}) {
           suggestionChars: st.suggestion ? Array.from(st.suggestion.text).length : 0,
           error: st.error, lastEvent: st.lastEvent, lastEventAt: st.lastEventAt,
           initialized: st.initialized, completed: st.completed,
+          sessionModel: st.sessionModel || null, resolved: st.resolved || null,
           present: present.includes(sid),
         })
       }

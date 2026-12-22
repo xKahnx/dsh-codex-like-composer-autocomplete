@@ -6,7 +6,7 @@
 
 在空输入框里猜你的下一句，灰色幽灵文本直接显示。`Tab` 收下，`Esc` 可留可弃。
 
-[![version](https://img.shields.io/badge/version-0.4.3-4f46e5?style=flat-square)](./package.json)
+[![version](https://img.shields.io/badge/version-0.5.0-4f46e5?style=flat-square)](./package.json)
 [![license](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](./LICENSE)
 [![deps](https://img.shields.io/badge/dependencies-0-0ea5e9?style=flat-square)](./package.json)
 [![platform](https://img.shields.io/badge/DSH%20Desktop-Windows%20%C2%B7%202026--12-f59e0b?style=flat-square)](#-安装)
@@ -25,6 +25,8 @@
 - 🧠 **每轮回答后预测下一句**：助手一回复完，就额外调用一次辅助模型，提前猜你想说什么。
 - 🗂 **每个会话各猜各的**：A 会话的预测不会跑到 B 会话；切来切去，各自还记得自己那条。
 - ⚡ **打开会话就有预测**：包括重启 DSH 之后首次点开新旧会话，按需读取该会话最后一轮完整问答并预测一次（可在设置里关掉）。
+- 🤖 **自动挑模型**：默认 `provider/model: auto`，优先跟随当前会话正在用的模型；不可用时自动回退到其他已配置的模型。**没登录 DeepSeek 账号、用的是别的模型也能用。**
+- 🩹 **失败看得见**：所有候选模型都调不通时，空输入框会显示一行灰色错误提示（工具栏 ✨ 也会亮红点），不再是“开了没反应”；按 `Esc` 可收起。
 - 🎛 **三个看得见的开关**：就在插件的详情页里，不用翻到底、也不用钻进组件页。
 - 🪶 **零依赖、纯本地**：一个 Host 文件 + 一个 Client 文件，不改 DSH 安装包、不额外开端口。
 
@@ -82,7 +84,7 @@
    New-Item -ItemType Junction -Path $Link -Target $Plugin
    ```
 
-4. **完全退出并重新打开 DSH Desktop**。在左侧「插件」看到「像 Codex 那样的输入框自动补全」、版本 `0.4.3`、运行中即可。
+4. **完全退出并重新打开 DSH Desktop**。在左侧「插件」看到「像 Codex 那样的输入框自动补全」、版本 `0.5.0`、运行中即可。
 
 </details>
 
@@ -128,22 +130,35 @@
 
 | 键 | 默认值 | 说明 |
 |---|---|---|
-| `provider` | `deepseek-account` | 辅助预测用的 LLM provider，必须是你的 DSH 里已注册的 provider id |
-| `model` | `deepseek-flash` | 辅助预测用的模型 id；换更便宜的小模型可以省点开销 |
-| `maxOutputTokens` | `320` | 单次预测的输出上限 |
+| `provider` | `auto` | 辅助预测用的 LLM provider。`auto` = 优先当前会话模型；也可填你的 DSH 里已注册的具体 provider id |
+| `model` | `auto` | 辅助预测用的模型 id。`auto` = 优先当前会话模型，没有就用目录里较轻的文本模型；也可填具体 model id（如想更省可固定成便宜的小模型） |
+| `maxOutputTokens` | `512` | 单次预测的输出上限；偏爱先思考的模型可适当调大 |
 | `maxSuggestionChars` | `120` | 建议的最大字符数，超出截断 |
 | `maxInputChars` | `3600` | 发给辅助模型的最近对话字符预算（只取最近一轮的尾部） |
 | `timeoutMs` | `25000` | 单次预测超时；超时会静默丢弃并记为 error |
 
-> [!WARNING]
-> 默认的 `deepseek-account` / `deepseek-flash` 是作者本机 DeepSeek 账号路由的名字。如果你的 DSH 用的是别的名字，请改成你那边**能正常对话调用**的 provider / model，否则不会产生建议。
+**自动（默认）**：`provider: auto`、`model: auto` 时，每次预测按这个顺序找模型：
+
+1. 当前会话一直在用的模型（来自该会话的 `model/selection` / 请求头，重启后从会话日志恢复）；
+2. 没有记录时，从 DSH 已配置的模型目录里挑一个轻量的文本模型（优先 flash / mini 等，跳过 embedding、语音、生图类）。
+
+**非 DeepSeek 账号 / 想指定模型**：只要你的 DSH 能正常聊天，就有可用的模型通道。想固定成某个模型，在 [cordis.patch.yml](./cordis.patch.yml) 里把两项都改成具体值即可（`provider` 是 DSH 里模型所属的 provider id，`model` 是模型 id），保存后重启 DSH：
+
+```yaml
+config:
+  provider: <你的 provider id>   # 例如第三方 / 本地模型路由的 id；不是 "你注册的网站名"
+  model: <你的 model id>         # 必须是上面 provider 下真实可调用的模型
+  maxOutputTokens: 512
+```
+
+显式配置的模型如果调不通（例如朋友那边没有 `deepseek-account`），插件会自动继续尝试**当前会话模型**和目录里的其他候选，最多 4 个；全部失败才报错。API key 仍然填在你 DSH 自己的模型/提供商设置里，插件不保存任何 key。不知道自己的 provider/model id 时，直接在 DSH 的模型选择器或模型设置里看当前模型即可，也可以先保持 `auto` 不动。
 
 ## 🔒 隐私与开销
 
-- **只发最近一轮纯文本**：通过 DSH 自己的 `ctx.llm` 发给你配置的 provider/model；不读 reasoning、工具参数、图片或其他会话历史，也不会跨会话拼上下文。
+- **只发最近一轮纯文本**：通过 DSH 自己的 `ctx.llm` 发给选中的模型（当前会话模型、你配置的模型或自动挑的候选）；不读 reasoning、工具参数、图片或其他会话历史，也不会跨会话拼上下文。
 - **不写会话日志**：建议只存在 DSH 进程内存里（最多 256 个会话状态），关闭总开关或重启后即消失。
 - **偏好只存本地**：`localStorage['dsh-composer-autocomplete:prefs']`，包括 `escDismiss` 与 `openSession`；总开关存在 `…:enabled`。这些键名有意保持不变，升级不会重置你的设置。
-- **会计费**：总开关开启时，每完成一轮助手回复多一次模型调用；「打开会话时自动补全」也开着时，每个会话在每次 DSH 启动后的首次打开再多一次。都可随时在开关里关掉。
+- **会计费**：总开关开启时，每完成一轮助手回复多一次模型调用；「打开会话时自动补全」也开着时，每个会话在每次 DSH 启动后的首次打开再多一次。`auto` 跟随会话模型时按该模型计费，想更省可以在配置里固定一个便宜的小模型。都可随时在开关里关掉。
 
 ## 🧩 它怎么工作（给好奇的人）
 
@@ -154,7 +169,7 @@
                     灰字出现在空输入框 ◀── Client 每 650ms 问 Host 有没有新建议
 ```
 
-- **Host（`index.js`）**：监听 `session/event`，跟踪每个会话最近一轮真人提问与助手文本；回合正常完成后（或打开会话、按需回填历史时）做一次有上限的辅助模型调用，清理输出并存进按 `sessionId` 分组的内存。
+- **Host（`index.js`）**：监听 `session/event`，跟踪每个会话最近一轮真人提问、助手文本以及正在使用的模型；回合正常完成后（或打开会话、按需回填历史时）按 配置 → 当前会话模型 → 目录轻量模型 的顺序尝试辅助调用（最多 4 个候选），清理输出并存进按 `sessionId` 分组的内存。
 - **Client（`client.js`）**：工具栏 ✨ 开关、幽灵文本占位、`Tab` / `Esc` 键盘处理，以及内嵌在插件详情页与设置页里的三个开关。
 - **不依赖任何 Harness Client 包**：Client 只从浏览器模块表取 `react`；Host 只用 Node 内置模块。
 
@@ -166,8 +181,9 @@
 - 不预测中断、失败或仍在生成的回合。
 - `Tab` / `Esc` 依赖在 DSH 编辑器 DOM 里定位输入框；DSH 若大改编辑器或槽位契约，可能需要跟着适配。
 - 重启后的历史回填需要 `ctx.sessions.get(...).readEvents()` 或 `ctx.sessionQuery.readSession(...)` 至少一个可用。
-- 预测质量取决于你配的辅助模型——它只是猜，不保证每次都说中。
-- provider/model 没有可视化表单，改 YAML 后重启。
+- 预测质量取决于最终选中的辅助模型——它只是猜，不保证每次都说中。
+- provider/model 没有可视化表单（默认 `auto` 不需要管）；改 YAML 固定模型后需重启 DSH。
+- 预测失败时会在空输入框显示一行简短错误并用红点标记 ✨，详细信息（各会话状态、实际使用的模型与来源、错误码）在 `GET /composer-autocomplete/status` 里；完整错误也会写进 DSH 日志。
 
 ## 🛠 开发与测试
 

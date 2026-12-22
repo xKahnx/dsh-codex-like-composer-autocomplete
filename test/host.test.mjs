@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
-import { apply, cleanSuggestion, pickLastExchange } from '../index.js'
+import { apply, cleanSuggestion, pickLastExchange, pickSessionModel } from '../index.js'
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -27,23 +27,38 @@ function makeEvents(exchanges) {
   return events
 }
 
-function makeCtx({ replies = [], delayMs = 0, history = null, historyDelayMs = 0, live = null } = {}) {
+function makeCtx({ replies = [], delayMs = 0, history = null, historyDelayMs = 0, live = null, providers = null, models = null, prepareFail = null, streamFail = null } = {}) {
   const routes = new Map()
   const handlers = new Map()
   const calls = []
+  const prepareCalls = []
   const historyReads = []
   const liveReads = []
   const queue = [...replies]
   const ctx = {
     logger: { info() {}, warn() {} },
     llm: {
+      ...(providers ? { listProviders: async () => providers } : {}),
+      ...(providers && models ? { listModels: async (provider) => (models[provider] || []).map((m) => (typeof m === 'string' ? { id: m, name: m, provider } : { ...m, provider })) } : {}),
       async prepareCall(config, signal, configure) {
+        prepareCalls.push({ ...config })
+        if (prepareFail && prepareFail[config.provider]) {
+          const spec = prepareFail[config.provider]
+          const err = new Error(typeof spec === 'string' ? spec : (spec.message || 'prepare failed'))
+          err.code = typeof spec === 'string' ? 'NO_ADAPTER' : (spec.code || 'NO_ADAPTER')
+          throw err
+        }
         const configured = configure ? configure({ ...config }, { reasoning: { efforts: [{ id: 'low' }] } }) : config
         return {
           config: { ...configured },
           async *stream(options) {
             calls.push(options)
             if (delayMs) await sleep(delayMs)
+            if (streamFail && streamFail[config.provider]) {
+              const f = streamFail[config.provider]
+              yield { type: 'finish', reason: { kind: 'error', failure: { code: f.code || 'MISSING_CREDENTIAL', message: f.message || 'credential missing' } } }
+              return
+            }
             if (signal?.aborted) {
               yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'aborted' } } }
               return
@@ -95,7 +110,7 @@ function makeCtx({ replies = [], delayMs = 0, history = null, historyDelayMs = 0
       return undefined
     },
   }
-  return { ctx, routes, handlers, calls, historyReads, liveReads }
+  return { ctx, routes, handlers, calls, prepareCalls, historyReads, liveReads }
 }
 
 function makeCaller(routes) {
@@ -550,6 +565,183 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
   const sent = c.calls[0].messages[0].content[0].text
   assert.ok(sent.includes('新问题') && sent.includes('新回答'))
   assert.ok(!sent.includes('旧问题') && !sent.includes('旧回答'))
+  disposeC()
+}
+
+// ---------- pure session-model extraction ----------
+{
+  assert.equal(pickSessionModel([]), null)
+  assert.deepEqual(pickSessionModel(makeEvents([{ user: 'hi', assistant: 'hello' }])), null)
+  const events = [
+    { type: 'model/selection', data: { provider: 'local', model: 'local-chat' } },
+    { type: 'request/header', data: { header: { config: { provider: 'vendor', model: 'vendor-flash' } } } },
+    { type: 'turn/start', data: { turn: 1 } },
+  ]
+  assert.deepEqual(pickSessionModel(events), { provider: 'vendor', model: 'vendor-flash' }, 'the latest recorded request model wins')
+  assert.deepEqual(pickSessionModel([{ type: 'model/selection', data: { provider: 'p', model: 'm', reasoningEffort: 'high' } }]), { provider: 'p', model: 'm' })
+}
+
+// ---------- auto model: follow the session's own model ----------
+{
+  const providers = [{ id: 'local', name: 'Local' }, { id: 'other', name: 'Other' }]
+  const models = { local: [{ id: 'local-embed', name: 'Embedding' }, { id: 'local-chat', name: 'Local Chat' }], other: ['other-flash'] }
+  const c = makeCtx({ replies: ['本地模型的预测。'], providers, models })
+  const disposeC = apply(c.ctx, { timeoutMs: 2000 })
+  const callC = makeCaller(c.routes)
+  await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true } })
+  let status = await callC('/composer-autocomplete/status')
+  assert.equal(status.json.config.provider, 'auto')
+  assert.equal(status.json.config.model, 'auto')
+  assert.equal(status.json.config.maxOutputTokens, 512)
+  await callC('/composer-autocomplete/suggestion', { query: { sessionId: 'auto1' } })
+  await sleep(5)
+  const s = { id: 'auto1' }
+  const emit = (event) => c.handlers.get('session/event')(s, event)
+  emit({ type: 'model/selection', data: { provider: 'local', model: 'local-chat', reasoningEffort: 'low' } })
+  emit({ type: 'turn/start', data: { turn: 1 } })
+  emit({ type: 'user/message', data: { content: [{ type: 'text', text: '在吗' }], source: { kind: 'user' } } })
+  emit({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '在的。' }] } } })
+  emit({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  const settled = await waitSettled(callC, 'auto1')
+  assert.equal(settled.status, 'ready')
+  assert.equal(settled.suggestion.text, '本地模型的预测。')
+  assert.equal(c.calls.length, 1)
+  assert.equal(c.calls[0].provider, 'local')
+  assert.equal(c.calls[0].model, 'local-chat', 'auto follows the model the session itself uses, not the cheapest catalog entry')
+  assert.equal(c.calls[0].maxTokens, 512)
+  status = await callC('/composer-autocomplete/status')
+  const row = status.json.sessions.find((x) => x.sessionId === 'auto1')
+  assert.deepEqual(row.sessionModel, { provider: 'local', model: 'local-chat' })
+  assert.deepEqual(row.resolved, { provider: 'local', model: 'local-chat', source: 'session' })
+  disposeC()
+}
+
+// ---------- auto model: no session model yet → cheap text model from catalog ----------
+{
+  const providers = [{ id: 'vendor', name: 'Vendor' }]
+  const models = { vendor: [{ id: 'vendor-embed', name: 'Text Embedding' }, { id: 'vendor-reasoner', name: 'Deep Reasoner' }, { id: 'vendor-mini-fast', name: 'Mini Fast Chat' }] }
+  const c = makeCtx({ replies: ['目录里最轻的模型的预测。'], providers, models })
+  const disposeC = apply(c.ctx, { timeoutMs: 2000 })
+  const callC = makeCaller(c.routes)
+  await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true } })
+  await callC('/composer-autocomplete/suggestion', { query: { sessionId: 'cat1' } })
+  await sleep(5)
+  const s = { id: 'cat1' }
+  const emit = (event) => c.handlers.get('session/event')(s, event)
+  emit({ type: 'turn/start', data: { turn: 1 } })
+  emit({ type: 'user/message', data: { content: [{ type: 'text', text: '随便聊聊' }], source: { kind: 'user' } } })
+  emit({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '好啊。' }] } } })
+  emit({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  const settled = await waitSettled(callC, 'cat1')
+  assert.equal(settled.status, 'ready')
+  assert.equal(c.calls.length, 1)
+  assert.equal(c.calls[0].provider, 'vendor')
+  assert.equal(c.calls[0].model, 'vendor-mini-fast', 'non-text and heavy models are ranked below a light chat model')
+  const status = await callC('/composer-autocomplete/status')
+  assert.equal(status.json.sessions.find((x) => x.sessionId === 'cat1').resolved.source, 'catalog')
+  disposeC()
+}
+
+// ---------- legacy explicit config that cannot be called falls back to the session model ----------
+{
+  const providers = [{ id: 'local', name: 'Local' }]
+  const models = { local: ['local-chat'] }
+  for (const mode of ['prepare', 'stream']) {
+    const c = makeCtx({
+      replies: ['回退成功的预测。'],
+      providers,
+      models,
+      ...(mode === 'prepare'
+        ? { prepareFail: { 'deepseek-account': { code: 'NO_ADAPTER', message: 'no adapter registered for provider "deepseek-account"' } } }
+        : { streamFail: { 'deepseek-account': { code: 'MISSING_CREDENTIAL', message: 'DeepSeek account is not signed in' } } }),
+    })
+    const disposeC = apply(c.ctx, { provider: 'deepseek-account', model: 'deepseek-flash', timeoutMs: 2000 })
+    const callC = makeCaller(c.routes)
+    await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true } })
+    await callC('/composer-autocomplete/suggestion', { query: { sessionId: 'fb-' + mode } })
+    await sleep(5)
+    const s = { id: 'fb-' + mode }
+    const emit = (event) => c.handlers.get('session/event')(s, event)
+    emit({ type: 'request/header', data: { header: { config: { provider: 'local', model: 'local-chat' } } } })
+    emit({ type: 'turn/start', data: { turn: 1 } })
+    emit({ type: 'user/message', data: { content: [{ type: 'text', text: '帮我写个函数' }], source: { kind: 'user' } } })
+    emit({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '写好了。' }] } } })
+    emit({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+    const settled = await waitSettled(callC, 'fb-' + mode)
+    assert.equal(settled.status, 'ready', mode + ' failure should fall back, got: ' + settled.error)
+    assert.equal(settled.suggestion.text, '回退成功的预测。')
+    assert.equal(c.prepareCalls[0].provider, 'deepseek-account')
+    assert.equal(c.prepareCalls[0].model, 'deepseek-flash')
+    const lastCall = c.calls[c.calls.length - 1]
+    assert.equal(lastCall.provider, 'local')
+    assert.equal(lastCall.model, 'local-chat')
+    const status = await callC('/composer-autocomplete/status')
+    assert.deepEqual(status.json.sessions.find((x) => x.sessionId === 'fb-' + mode).resolved, { provider: 'local', model: 'local-chat', source: 'session' })
+    disposeC()
+  }
+}
+
+// ---------- history hydration also restores the recorded session model ----------
+{
+  const h = makeCtx({
+    replies: ['历史会话的模型预测。'],
+    providers: [{ id: 'vendor', name: 'Vendor' }],
+    models: { vendor: ['vendor-chat'] },
+    history: {
+      oldModel: [
+        { type: 'model/selection', data: { provider: 'vendor', model: 'vendor-chat' } },
+        ...makeEvents([{ user: '旧问题', assistant: '旧回答' }]),
+      ],
+    },
+  })
+  const disposeH = apply(h.ctx, { timeoutMs: 2000 })
+  const callH = makeCaller(h.routes)
+  await callH('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true } })
+  const settled = await waitSettled(callH, 'oldModel')
+  assert.equal(settled.status, 'ready')
+  assert.equal(settled.suggestion.text, '历史会话的模型预测。')
+  assert.equal(h.calls[0].provider, 'vendor')
+  assert.equal(h.calls[0].model, 'vendor-chat')
+  const status = await callH('/composer-autocomplete/status')
+  const row = status.json.sessions.find((x) => x.sessionId === 'oldModel')
+  assert.deepEqual(row.sessionModel, { provider: 'vendor', model: 'vendor-chat' })
+  assert.deepEqual(row.resolved, { provider: 'vendor', model: 'vendor-chat', source: 'session' })
+  disposeH()
+}
+
+// ---------- all candidates fail: readable error, and dismiss clears the error state ----------
+{
+  const c = makeCtx({
+    replies: ['不会被用到'],
+    providers: [{ id: 'p1', name: 'P1' }],
+    models: { p1: ['p1-chat'] },
+    streamFail: { p1: { code: 'AUTH', message: 'invalid api key' } },
+  })
+  const disposeC = apply(c.ctx, { timeoutMs: 2000 })
+  const callC = makeCaller(c.routes)
+  await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true } })
+  await callC('/composer-autocomplete/suggestion', { query: { sessionId: 'bad' } })
+  await sleep(5)
+  const s = { id: 'bad' }
+  const emit = (event) => c.handlers.get('session/event')(s, event)
+  emit({ type: 'turn/start', data: { turn: 1 } })
+  emit({ type: 'user/message', data: { content: [{ type: 'text', text: '你好' }], source: { kind: 'user' } } })
+  emit({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '你好。' }] } } })
+  emit({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  const settled = await waitSettled(callC, 'bad')
+  assert.equal(settled.status, 'error')
+  assert.ok(settled.error.includes('AUTH'), 'error carries the provider failure code: ' + settled.error)
+  assert.ok(settled.error.includes('invalid api key'))
+  assert.ok(settled.error.includes('p1/p1-chat'), 'error names the tried model(s): ' + settled.error)
+  assert.equal(settled.suggestion, null)
+  // Esc on the inline error sends /dismiss; the Host clears the error and does
+  // not predict again for the same exchange.
+  let r = await callC('/composer-autocomplete/dismiss', { method: 'POST', body: { sessionId: 'bad' } })
+  assert.equal(r.json.ok, true)
+  r = await callC('/composer-autocomplete/suggestion', { query: { sessionId: 'bad' } })
+  assert.equal(r.json.status, 'idle')
+  assert.equal(r.json.error, null)
+  assert.equal(c.calls.length, 1, 'dismissed error is not retried by polling')
   disposeC()
 }
 

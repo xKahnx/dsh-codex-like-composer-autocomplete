@@ -8,9 +8,9 @@
     - id: composer-autocomplete
       name: '@local/dsh-codex-like-composer-autocomplete'
       config:
-        provider: deepseek-account
-        model: deepseek-flash
-        maxOutputTokens: 320
+        provider: auto
+        model: auto
+        maxOutputTokens: 512
         maxSuggestionChars: 120
         maxInputChars: 3600
         timeoutMs: 25000

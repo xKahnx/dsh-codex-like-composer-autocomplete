@@ -260,6 +260,67 @@ assert.equal(storage.get('dsh-composer-autocomplete:enabled'), '0', 'settings ma
 assert.equal(findButtons(render(settingsReg.component, {}).tree)[0].props['aria-checked'], false)
 assert.ok(flatText(findButtons(render(settingsReg.component, {}).tree)[0]).includes(':switchOff'))
 
+// ---- prediction failure is surfaced inline (and as a toolbar dot) ----
+findButtons(render(settingsReg.component, {}).tree)[0].props.onClick()
+assert.equal(storage.get('dsh-composer-autocomplete:enabled'), '1', 'master switch back on for error-hint test')
+const previousFetch = fetchImpl
+const errSid = 'err1'
+const errMessage = 'NO_ADAPTER: no adapter registered for provider "deepseek-account" (tried deepseek-account/deepseek-flash, local/local-chat)'
+fetchImpl = async (url, init = {}) => {
+  if (String(url).includes('/suggestion?sessionId=' + errSid)) {
+    fetchLog.push({ url: String(url), method: init.method || 'GET', body: init.body })
+    return { ok: true, json: async () => ({ ok: true, enabled: true, status: 'error', suggestion: null, error: errMessage }) }
+  }
+  return previousFetch(url, init)
+}
+const errToggleOut = render(toggleReg.component, { sessionId: errSid, inputActions: {} })
+for (const eff of errToggleOut.effects) { const d = eff.fn(); if (typeof d === 'function') effectCleanups.push(d) }
+await new Promise((resolve) => setTimeout(resolve, 30))
+const errReg = slotRegistrations.find((r) => r.options.name === 'conversation.input.placeholder' && r.options.select({ sessionId: errSid }))
+assert.ok(errReg, 'an error also registers a placeholder entry so the hint is visible')
+assert.equal(errReg.options.select({ sessionId: 'someone-else' }), null)
+const errOut = render(errReg.component, { matched: { sessionId: errSid }, sessionId: errSid, inputActions: {} })
+assert.equal(errOut.tree.props.className, 'dsh-ca-ghost dsh-ca-issue')
+assert.ok(flatText(errOut.tree).includes('NO_ADAPTER'), 'inline hint shows the provider failure code')
+assert.ok(errOut.tree.props.title.includes('tried'), 'title carries the full error including tried models')
+assert.ok(/error-primary/.test(errOut.tree.props.style.color), 'error hint uses the theme error color')
+let errToggle = render(toggleReg.component, { sessionId: errSid, inputActions: {} })
+let errButton = errToggle.tree.children.find((c) => c && c.type === 'button')
+assert.ok(errButton.props.title.includes(':errorPrefix'), 'toolbar title explains the failure')
+assert.equal(findNodes(errButton, (n) => n.props?.className === 'dsh-ca-toggle-issue').length, 1, 'toolbar shows a warning dot')
+
+// Drive the error hint's DOM binding, then: Tab must not accept an error;
+// Esc dismisses the hint via /dismiss and polling must not bring the same
+// muted error back.
+refs.length = 0
+hookIndex = 0
+pendingEffects = []
+const errActive = { isContentEditable: true }
+const errRoot = { contains: (el) => el === errActive, querySelector: () => ({}) }
+let draftedErr = null
+const errActions = { setDraft(v) { draftedErr = v } }
+const errTree = errReg.component({ matched: { sessionId: errSid }, sessionId: errSid, inputActions: errActions })
+assert.equal(errTree.props.className, 'dsh-ca-ghost dsh-ca-issue')
+refs[1].current = { parentElement: errRoot, querySelector: () => null }
+pendingEffects[0].fn()
+document.activeElement = errActive
+let errTabPrevented = false
+listeners.window.keydown({ defaultPrevented: false, isComposing: false, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, key: 'Tab', preventDefault() { errTabPrevented = true }, stopPropagation() {} })
+assert.equal(draftedErr, null, 'Tab never accepts an error as a suggestion')
+assert.equal(errTabPrevented, false)
+let errEscPrevented = false
+listeners.window.keydown({ defaultPrevented: false, isComposing: false, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, key: 'Escape', preventDefault() { errEscPrevented = true }, stopPropagation() {} })
+assert.equal(errEscPrevented, true, 'Esc dismisses the inline error hint')
+assert.ok(!slotRegistrations.some((r) => r.id === errReg.id), 'error hint removed after Esc')
+await new Promise((resolve) => setTimeout(resolve, 15))
+assert.ok(fetchLog.some((f) => f.url === '/composer-autocomplete/dismiss' && JSON.parse(f.body).sessionId === errSid), 'Esc on an error sends /dismiss to clear it on the Host')
+assert.ok(!slotRegistrations.some((r) => r.options.name === 'conversation.input.placeholder' && r.options.select({ sessionId: errSid })), 'dismissed error stays hidden immediately')
+await new Promise((resolve) => setTimeout(resolve, 700))
+assert.ok(!slotRegistrations.some((r) => r.options.name === 'conversation.input.placeholder' && r.options.select({ sessionId: errSid })), 'muted error does not flicker back on the next poll')
+errToggle = render(toggleReg.component, { sessionId: errSid, inputActions: {} })
+errButton = errToggle.tree.children.find((c) => c && c.type === 'button')
+assert.equal(findNodes(errButton, (n) => n.props?.className === 'dsh-ca-toggle-issue').length, 0, 'toolbar warning dot clears after dismissing the error')
+
 // cleanup timers/listeners
 for (const d of [...effectCleanups, ...cleanups]) { try { d() } catch { /* ignore */ } }
 console.log('client smoke tests passed ✔')

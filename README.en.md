@@ -6,7 +6,7 @@
 
 A helper model guesses what you're about to type. `Tab` accepts; `Esc` is yours to configure.
 
-[![version](https://img.shields.io/badge/version-0.4.3-4f46e5?style=flat-square)](./package.json)
+[![version](https://img.shields.io/badge/version-0.5.0-4f46e5?style=flat-square)](./package.json)
 [![license](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](./LICENSE)
 [![deps](https://img.shields.io/badge/dependencies-0-0ea5e9?style=flat-square)](./package.json)
 
@@ -24,6 +24,8 @@ A helper model guesses what you're about to type. `Tab` accepts; `Esc` is yours 
 - 🧠 **Predict after every reply** — each completed assistant reply triggers one small helper-model call for your likely next message.
 - 🗂 **One suggestion per session** — conversations stay independent as you switch between them.
 - ⚡ **Predict when opening a session** — optional, on by default: the first time a session is opened in a DSH run (including after a restart), its latest completed exchange is read and predicted once.
+- 🤖 **Automatic model choice** — default `provider/model: auto` follows the model your current session is using, and falls back to other configured models if that route cannot be called. **No DeepSeek account login required: any model your DSH can chat with works.**
+- 🩹 **Visible failures** — if every candidate fails, the empty composer shows a small error hint and the ✨ button gets a red dot (Esc dismisses the hint), instead of silently doing nothing.
 - 🎛 **Three visible pill switches** — right on the plugin's detail page (under **Plugins**), as well as in **Settings → Autocomplete**.
 - 🪶 **Zero dependencies, purely local** — one Host file + one Client file; nothing inside the DSH installation is modified and no extra port is opened.
 
@@ -70,7 +72,7 @@ After installing, please explain and ask me:
    $Link = "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\@local\dsh-codex-like-composer-autocomplete"
    New-Item -ItemType Junction -Path $Link -Target $Plugin
    ```
-4. **Fully quit and reopen DSH Desktop.** Under **Plugins** you should see **Codex Like Composer Autocomplete**, version `0.4.3`, running.
+4. **Fully quit and reopen DSH Desktop.** Under **Plugins** you should see **Codex Like Composer Autocomplete**, version `0.5.0`, running.
 
 </details>
 
@@ -114,22 +116,36 @@ Edit `config` in [cordis.patch.yml](./cordis.patch.yml) and restart DSH.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `provider` | `deepseek-account` | LLM provider id registered in your DSH |
-| `model` | `deepseek-flash` | Helper model id; a cheaper model lowers cost |
-| `maxOutputTokens` | `320` | Output cap per prediction |
+| `provider` | `auto` | LLM provider id. `auto` = the current session's provider first; or pin any provider registered in your DSH |
+| `model` | `auto` | Helper model id. `auto` = the current session's model first, otherwise a light text model from the catalog; or pin a concrete id (e.g. a cheaper small model) |
+| `maxOutputTokens` | `512` | Output cap per prediction; raise it for reasoning-heavy models |
 | `maxSuggestionChars` | `120` | Suggestion length cap (truncated) |
 | `maxInputChars` | `3600` | Character budget for the latest exchange sent as input |
-| `timeoutMs` | `25000` | Per-prediction timeout; failures are silent (status `error`) |
+| `timeoutMs` | `25000` | Per-prediction timeout across all candidate attempts |
 
-> [!WARNING]
-> The defaults are the DeepSeek-account route available in the author's DSH. Set them to a provider/model **your own DSH can call normally**, otherwise no suggestion will appear.
+**Auto (default):** with `provider: auto` / `model: auto`, each prediction resolves candidates in this order:
+
+1. the model this session is actually using (from its `model/selection` / request headers, restored from the session log after a restart);
+2. if none is recorded, a light text model from the DSH model catalog (flash / mini style preferred; embeddings, speech and image models skipped).
+
+**Not a DeepSeek-account user, or want to pin a model?** As long as your DSH can chat, it has a usable model route. To pin one, set both keys in [cordis.patch.yml](./cordis.patch.yml) and restart DSH:
+
+```yaml
+config:
+  provider: <your provider id>   # the id of the provider route in your DSH
+  model: <your model id>         # a model that provider can actually call
+  maxOutputTokens: 512
+```
+
+If a pinned model cannot be called (e.g. `deepseek-account` is not signed in on a friend's machine), the Host automatically tries the current session's model and other catalog candidates, up to 4 in total. An error is reported only when every candidate fails. API keys stay in your DSH provider settings; the plugin stores none. If you don't know your ids, check the model selector/settings in DSH — or simply leave `auto`.
 
 ## 🔒 Privacy & cost
 
-- Only the **latest exchange's plain text** is sent through DSH's own `ctx.llm` to the configured provider/model. No reasoning, tool payloads, images or other sessions are sent, and contexts are never concatenated across sessions.
+- Only the **latest exchange's plain text** is sent through DSH's own `ctx.llm` to the selected model (the session's model, your pinned model, or an auto-picked candidate). No reasoning, tool payloads, images or other sessions are sent, and contexts are never concatenated across sessions.
 - **Suggestions are never written to session logs** — they live in Host memory (up to 256 session states) and vanish on restart or when the master switch is turned off.
 - Preferences live in `localStorage['dsh-composer-autocomplete:prefs']` (`escDismiss`, `openSession`); the master switch uses `…:enabled`. Key names stayed stable across renames so upgrades keep your settings.
 - **Usage counts**: with the master switch on, every completed reply costs one extra helper call; with the open-session switch on, each session's first open per DSH run costs one more.
+- **Error surfacing**: if all candidates fail, the empty composer shows a short inline error (Esc dismisses it) and the ✨ button gets a red dot. Full state, resolved model + source and error details are exposed by `GET /composer-autocomplete/status` and written to the DSH log.
 
 ## 🛠 Development
 

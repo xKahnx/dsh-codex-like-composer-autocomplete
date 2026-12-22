@@ -48,6 +48,7 @@ window.__ModuleLoader__.load({
       settingsNote: '设置即时生效，保存在当前浏览器的本地存储里。',
       switchOn: '已开启',
       switchOff: '已关闭',
+      errorPrefix: '⚠ 自动补全暂不可用：',
     }
     const EN = {
       toggleLabel: 'Autocomplete',
@@ -67,10 +68,11 @@ window.__ModuleLoader__.load({
       settingsNote: 'Changes apply immediately and are stored in this browser’s local storage.',
       switchOn: 'On',
       switchOff: 'Off',
+      errorPrefix: '⚠ Autocomplete unavailable: ',
     }
 
     const CSS = `
-.dsh-ca-toggle{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;opacity:.82;transition:background-color .12s ease,color .12s ease,opacity .12s ease}
+.dsh-ca-toggle{position:relative;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;opacity:.82;transition:background-color .12s ease,color .12s ease,opacity .12s ease}
 .dsh-ca-toggle:hover{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);opacity:1}
 .dsh-ca-toggle:active{background:var(--dsw-alias-bg-layer-1)}
 .dsh-ca-toggle:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
@@ -119,9 +121,11 @@ window.__ModuleLoader__.load({
     const sugListeners = new Set()
     const prefsListeners = new Set()
     const suggestions = new Map()      // sessionId -> { id, text }
+    const issues = new Map()           // sessionId -> { message } (last prediction failure)
+    const mutedIssues = new Map()      // sessionId -> message the user dismissed with Esc
     const ghostRegistrations = new Map() // sessionId -> disposer from ctx.slots.register
     const ghostDom = new Map()         // sessionId -> { root, actions }
-    const runtime = { ctx: null }
+    const runtime = { ctx: null, t: null }
 
     function subscribeEnabled(fn) { enabledListeners.add(fn); return () => enabledListeners.delete(fn) }
     function subscribeSug(fn) { sugListeners.add(fn); return () => sugListeners.delete(fn) }
@@ -163,7 +167,7 @@ window.__ModuleLoader__.load({
     function ensureGhost(sid) {
       const ctx = runtime.ctx
       if (!ctx || ghostRegistrations.has(sid)) return
-      if (!suggestions.has(sid)) return
+      if (!suggestions.has(sid) && !issues.has(sid)) return
       // A pure selector bound to this exact session: other sessions keep the
       // built-in placeholder. The entry is registered only while needed.
       const select = (owner) => (owner && owner.sessionId === sid ? { sessionId: sid } : null)
@@ -185,17 +189,42 @@ window.__ModuleLoader__.load({
       } else {
         if (!prev) return
         suggestions.delete(sid)
-        disposeGhost(sid)
+        if (issues.has(sid)) ensureGhost(sid)
+        else disposeGhost(sid)
       }
       notifySug()
     }
 
+    // Surface a prediction failure in the empty composer (and as a dot on the
+    // toolbar button) instead of leaving the user wondering why nothing shows.
+    function updateIssue(sid, message) {
+      if (!sid || !enabled) return
+      const text = typeof message === 'string' ? message.trim() : ''
+      const prev = issues.get(sid)
+      if (!text) {
+        if (!prev) return
+        issues.delete(sid)
+        if (suggestions.has(sid)) ensureGhost(sid)
+        else disposeGhost(sid)
+        notifySug()
+        return
+      }
+      if (mutedIssues.get(sid) === text) return
+      if (mutedIssues.has(sid)) mutedIssues.delete(sid)
+      if (prev && prev.message === text) return
+      issues.set(sid, { message: text })
+      ensureGhost(sid)
+      notifySug()
+    }
+
     function clearLocalSuggestions() {
-      if (suggestions.size === 0) return
-      for (const sid of [...suggestions.keys()]) {
+      if (suggestions.size === 0 && issues.size === 0) return
+      for (const sid of new Set([...suggestions.keys(), ...issues.keys()])) {
         suggestions.delete(sid)
+        issues.delete(sid)
         disposeGhost(sid)
       }
+      mutedIssues.clear()
       ghostDom.clear()
       notifySug()
     }
@@ -212,7 +241,10 @@ window.__ModuleLoader__.load({
 
     function dismissSuggestion(sid) {
       const current = suggestions.get(sid)
+      const issue = issues.get(sid)
+      if (issue) mutedIssues.set(sid, issue.message)
       updateSuggestion(sid, null)
+      updateIssue(sid, null)
       try {
         fetch(API + '/dismiss', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -239,12 +271,18 @@ window.__ModuleLoader__.load({
       return true
     }
 
+    function shorten(text, max = 96) {
+      const chars = Array.from(String(text || '').replace(/\s+/g, ' ').trim())
+      return chars.length > max ? chars.slice(0, max - 1).join('') + '…' : chars.join('')
+    }
+
     // ---- ghost placeholder component ---------------------------------------
 
     function GhostText(props) {
       useSugRevision()
       const sid = props.matched?.sessionId || props.sessionId
       const entry = sid ? suggestions.get(sid) : null
+      const issue = sid ? issues.get(sid) : null
       const ref = useRef(null)
 
       useEffect(() => {
@@ -268,8 +306,14 @@ window.__ModuleLoader__.load({
         }
       }, [sid, props.inputActions])
 
-      if (!entry) return null
-      return h('span', { ref, className: 'dsh-ca-ghost' }, entry.text)
+      if (entry) return h('span', { ref, className: 'dsh-ca-ghost' }, entry.text)
+      if (!issue) return null
+      const tr = runtime.t
+      const prefix = tr ? tr('errorPrefix') : '⚠ 自动补全暂不可用：'
+      return h('span', {
+        ref, className: 'dsh-ca-ghost dsh-ca-issue', title: issue.message,
+        style: { color: 'var(--dsw-alias-state-error-primary, #c0392b)', opacity: 1 },
+      }, prefix + shorten(issue.message))
     }
 
     // ---- toolbar toggle button ---------------------------------------------
@@ -278,13 +322,16 @@ window.__ModuleLoader__.load({
       return function ComposerAutocompleteToggle(props) {
         const on = useEnabled()
         const current = usePrefs()
+        useSugRevision()
         // Per-browser preference: also predict the first time a composer is
         // seen for a session in this DSH run (opening/switching conversations,
         // including after a restart). Sent with every poll so the Host never
         // has to guess it from a stale default.
         const openSession = current.openSession !== false
         const sid = props.sessionId
-        const title = on ? t('toggleOnTitle') : t('toggleOffTitle')
+        const issue = sid ? issues.get(sid) : null
+        const title = (on ? t('toggleOnTitle') : t('toggleOffTitle')) +
+          (issue ? '\n' + t('errorPrefix') + shorten(issue.message, 160) : '')
 
         // Tell the Host our persisted state whenever the toggle, session or
         // the open-session preference changes.
@@ -307,8 +354,21 @@ window.__ModuleLoader__.load({
               const j = await res.json()
               if (dead || !j || !j.ok) return
               if (typeof j.enabled === 'boolean' && j.enabled !== enabled) pushEnabledState(enabled, openSession)
-              if (j.suggestion && typeof j.suggestion.text === 'string') updateSuggestion(sid, j.suggestion)
-              else updateSuggestion(sid, null)
+              if (j.suggestion && typeof j.suggestion.text === 'string') {
+                mutedIssues.delete(sid)
+                updateSuggestion(sid, j.suggestion)
+                updateIssue(sid, null)
+              } else {
+                updateSuggestion(sid, null)
+                if (j.status === 'error' && j.error) updateIssue(sid, String(j.error))
+                else {
+                  // Any non-error status (idle/generating/ready-without-text)
+                  // starts a fresh cycle: a previously muted message may show
+                  // again if a later turn fails for the same reason.
+                  mutedIssues.delete(sid)
+                  updateIssue(sid, null)
+                }
+              }
             } catch (error) {
               if (error && error.name === 'AbortError') return
             } finally {
@@ -332,7 +392,17 @@ window.__ModuleLoader__.load({
             'aria-label': on ? t('toggleOnAria') : t('toggleOffAria'),
             title,
             onClick: () => setEnabled(!enabled),
-          }, h(IconSparkles)),
+          },
+            h(IconSparkles),
+            issue ? h('span', {
+              key: 'issue-dot', className: 'dsh-ca-toggle-issue', 'aria-hidden': true,
+              style: {
+                position: 'absolute', top: '2px', right: '2px', width: '7px', height: '7px',
+                borderRadius: '50%', background: 'var(--dsw-alias-state-error-primary, #e5484d)',
+                boxShadow: '0 0 0 2px var(--dsw-alias-bg-layer-1, #fff)',
+              },
+            }) : null,
+          ),
         )
       }
     }
@@ -446,12 +516,16 @@ window.__ModuleLoader__.load({
 
         ctx.effect(() => {
           runtime.ctx = ctx
+          runtime.t = t
           return () => {
             runtime.ctx = null
+            runtime.t = null
             for (const dispose of [...ghostRegistrations.values()]) { try { dispose() } catch { /* ignore */ } }
             ghostRegistrations.clear()
             ghostDom.clear()
             suggestions.clear()
+            issues.clear()
+            mutedIssues.clear()
             notifySug()
           }
         })
@@ -470,8 +544,12 @@ window.__ModuleLoader__.load({
             for (const [id, entry] of ghostDom) {
               if (entry.root && entry.root.contains(active)) { sid = id; break }
             }
-            if (!sid || !suggestions.has(sid)) return
+            if (!sid) return
+            const hasSug = suggestions.has(sid)
+            const hasIssue = issues.has(sid)
+            if (!hasSug && !hasIssue) return
             if (event.key === 'Tab') {
+              if (!hasSug) return
               if (!acceptSuggestion(sid)) return
               event.preventDefault()
               event.stopPropagation()
