@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
-import { apply, cleanSuggestion, pickLastExchange, pickSessionModel } from '../index.js'
+import { apply, clampContextTurns, cleanSuggestion, pickLastExchange, pickRecentExchanges, pickSessionModel } from '../index.js'
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -132,10 +132,12 @@ function makeCaller(routes) {
   }
 }
 
-async function waitSettled(call, sid, { timeoutMs = 1500, onOpen } = {}) {
+async function waitSettled(call, sid, { timeoutMs = 1500, onOpen, turns } = {}) {
   const started = Date.now()
   for (;;) {
-    const query = onOpen === undefined ? { sessionId: sid } : { sessionId: sid, onOpen: String(onOpen) }
+    const query = { sessionId: sid }
+    if (onOpen !== undefined) query.onOpen = String(onOpen)
+    if (turns !== undefined) query.turns = String(turns)
     const { json } = await call('/composer-autocomplete/suggestion', { query })
     if (json.status === 'ready' || json.status === 'error') return json
     if (Date.now() - started > timeoutMs) throw new Error('timed out waiting for prediction')
@@ -743,6 +745,151 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
   assert.equal(r.json.error, null)
   assert.equal(c.calls.length, 1, 'dismissed error is not retried by polling')
   disposeC()
+}
+
+// ---------- multi-round context: pure helpers ----------
+{
+  assert.equal(clampContextTurns(1), 1)
+  assert.equal(clampContextTurns(5), 5)
+  assert.equal(clampContextTurns(0, 1), 1)
+  assert.equal(clampContextTurns(6, 1), 1)
+  assert.equal(clampContextTurns('3'), 3)
+  assert.equal(clampContextTurns(2.5, 1), 1)
+  assert.equal(clampContextTurns('auto', 1), 1)
+  const events = makeEvents([
+    { user: '问题一', assistant: '回答一' },
+    { synthetic: '注入', assistant: '注入回答' },
+    { user: '问题二', assistant: '回答二', reasoning: '思考' },
+    { user: '问题三', assistant: '', kind: 'interrupted' },
+    { user: '问题四', assistant: '回答四' },
+  ])
+  const recent = pickRecentExchanges(events, 5)
+  assert.deepEqual(recent, [
+    { user: '问题一', assistant: '回答一' },
+    { user: '问题二', assistant: '回答二' },
+    { user: '问题四', assistant: '回答四' },
+  ], 'only completed real human/assistant exchanges are collected')
+  assert.deepEqual(pickRecentExchanges(events, 2), [{ user: '问题二', assistant: '回答二' }, { user: '问题四', assistant: '回答四' }])
+  assert.deepEqual(pickRecentExchanges(events, 1), [{ user: '问题四', assistant: '回答四' }])
+}
+
+// ---------- multi-round context: live turns, 1–5 selection, re-predict on change ----------
+{
+  const replies = ['预测甲', '预测乙', '预测丙', '预测丁', '切换后的预测戊']
+  const c = makeCtx({ replies })
+  const disposeC = apply(c.ctx, { provider: 'p', model: 'm', timeoutMs: 2000 })
+  const callC = makeCaller(c.routes)
+  await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true, contextTurns: 3 } })
+  let status = await callC('/composer-autocomplete/status')
+  assert.equal(status.json.contextTurns, 3)
+  assert.equal(status.json.config.contextTurns, 3)
+  // invalid depth is rejected without changing state
+  let bad = await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, contextTurns: 6 } })
+  assert.equal(bad.code, 400)
+  bad = await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, contextTurns: 2.5 } })
+  assert.equal(bad.code, 400)
+  status = await callC('/composer-autocomplete/status')
+  assert.equal(status.json.contextTurns, 3)
+
+  await callC('/composer-autocomplete/suggestion', { query: { sessionId: 'multi', onOpen: '1', turns: '3' } })
+  await sleep(5)
+  async function liveTurn(user, assistant) {
+    const s = { id: 'multi' }
+    const emit = (event) => c.handlers.get('session/event')(s, event)
+    emit({ type: 'turn/start', data: { turn: 1 } })
+    emit({ type: 'user/message', data: { content: [{ type: 'text', text: user }], source: { kind: 'user' } } })
+    emit({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: assistant }] } } })
+    emit({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+    return waitSettled(callC, 'multi')
+  }
+  let res = await liveTurn('问题一', '回答一')
+  assert.equal(res.status, 'ready', 'first live multi-turn prediction failed: ' + JSON.stringify(res))
+  assert.equal(res.suggestion.text, '预测甲')
+  let sent = c.calls[0].messages[0].content[0].text
+  assert.ok(sent.includes('问题一') && sent.includes('回答一'))
+  res = await liveTurn('问题二', '回答二')
+  assert.equal(res.suggestion.text, '预测乙')
+  sent = c.calls[1].messages[0].content[0].text
+  assert.ok(sent.includes('问题一') && sent.includes('问题二'), 'second round predicts with round 1 + round 2')
+  assert.ok(sent.indexOf('问题一') < sent.indexOf('问题二'), 'older round comes first')
+  res = await liveTurn('问题三', '回答三')
+  assert.equal(res.suggestion.text, '预测丙')
+  sent = c.calls[2].messages[0].content[0].text
+  assert.ok(sent.includes('问题一') && sent.includes('问题二') && sent.includes('问题三'))
+  res = await liveTurn('问题四', '回答四')
+  assert.equal(res.suggestion.text, '预测丁')
+  sent = c.calls[3].messages[0].content[0].text
+  assert.ok(!sent.includes('问题一'), 'with contextTurns=3 the oldest 4th-back round is dropped')
+  assert.ok(sent.includes('问题二') && sent.includes('问题三') && sent.includes('问题四'))
+
+  // Changing depth invalidates old suggestions and re-predicts the current
+  // completed exchange on the next poll using exactly the new number of rounds.
+  await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, contextTurns: 2 } })
+  res = await waitSettled(callC, 'multi', { onOpen: '1' })
+  assert.equal(res.status, 'ready')
+  assert.equal(res.suggestion.text, '切换后的预测戊')
+  assert.equal(c.calls.length, 5, 'depth change triggers one fresh prediction')
+  sent = c.calls[4].messages[0].content[0].text
+  assert.ok(!sent.includes('问题二'), 'contextTurns=2 excludes the third-back round')
+  assert.ok(sent.includes('问题三') && sent.includes('问题四'), 'contextTurns=2 keeps the last two rounds')
+  status = await callC('/composer-autocomplete/status')
+  const row = status.json.sessions.find((x) => x.sessionId === 'multi')
+  assert.equal(status.json.contextTurns, 2)
+  assert.equal(row.exchanges, 4, 'host retains up to five exchanges even when showing fewer')
+  assert.ok(!JSON.stringify(status.json).includes('切换后的预测戊'), 'status never leaks suggestion text')
+  disposeC()
+}
+
+// ---------- multi-round context after restart: hydrated from the session log ----------
+{
+  const history = {
+    rounds: makeEvents([
+      { user: '旧问题一', assistant: '旧回答一' },
+      { user: '旧问题二', assistant: '旧回答二' },
+      { user: '旧问题三', assistant: '旧回答三' },
+      { user: '旧问题四', assistant: '旧回答四' },
+    ]),
+  }
+  const h = makeCtx({ replies: ['三轮回溯预测。'], history })
+  const disposeH = apply(h.ctx, { provider: 'p', model: 'm', timeoutMs: 2000 })
+  const callH = makeCaller(h.routes)
+  await callH('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true, contextTurns: 1 } })
+  await callH('/composer-autocomplete/suggestion', { query: { sessionId: 'rounds', onOpen: '1', turns: '3' } })
+  const settled = await waitSettled(callH, 'rounds', { onOpen: '1', turns: '3' })
+  assert.equal(settled.status, 'ready')
+  assert.equal(settled.suggestion.text, '三轮回溯预测。')
+  assert.equal(h.calls.length, 1, 'turns param from 1 to 3 triggers exactly one prediction with the new depth')
+  const sent = h.calls[0].messages[0].content[0].text
+  assert.ok(!sent.includes('旧问题一'), 'only the latest 3 completed rounds are sent')
+  assert.ok(sent.includes('旧问题二') && sent.includes('旧问题三') && sent.includes('旧问题四'))
+  const status = await callH('/composer-autocomplete/status')
+  assert.equal(status.json.contextTurns, 3)
+  assert.equal(status.json.sessions.find((x) => x.sessionId === 'rounds').exchanges, 4)
+  disposeH()
+}
+
+// ---------- context budget stays bounded; the latest human prompt survives a huge reply ----------
+{
+  const bigAssistant = '答'.repeat(6000)
+  const history = {
+    huge: makeEvents([
+      { user: '很久以前的问题', assistant: '很久以前的回答' },
+      { user: '上一个问题', assistant: '上一个回答' },
+      { user: '最新问题：请继续优化', assistant: bigAssistant },
+    ]),
+  }
+  const h = makeCtx({ replies: ['预算内的预测。'], history })
+  const disposeH = apply(h.ctx, { provider: 'p', model: 'm', timeoutMs: 2000, maxInputChars: 1500, contextTurns: 5 })
+  const callH = makeCaller(h.routes)
+  await callH('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true, contextTurns: 5 } })
+  await callH('/composer-autocomplete/suggestion', { query: { sessionId: 'huge', onOpen: '1', turns: '5' } })
+  const settled = await waitSettled(callH, 'huge', { onOpen: '1', turns: '5' })
+  assert.equal(settled.status, 'ready')
+  const sent = h.calls[0].messages[0].content[0].text
+  assert.ok(sent.includes('最新问题：请继续优化'), 'latest human prompt is never crowded out by a huge assistant reply')
+  assert.ok(Array.from(sent).length <= 1500, 'multi-round input respects maxInputChars, got ' + Array.from(sent).length)
+  assert.ok(sent.length < bigAssistant.length, 'huge assistant reply is truncated')
+  disposeH()
 }
 
 console.log('host tests passed ✔')

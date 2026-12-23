@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Codex Like Composer Autocomplete",
-    "description": "A ✨ toggle in the composer toolbar. When on, a helper model predicts your next message after each finished reply and shows it as ghost text in the empty composer; Tab accepts, Esc optionally dismisses; predicting on session open (also after a restart) is optional. The switches are right below on this page, and in Settings.",
+    "description": "A ✨ toggle in the composer toolbar. When on, a helper model predicts your next message after each finished reply and shows it as ghost text in the empty composer; Tab accepts, Esc optionally dismisses; predicting on session open (also after a restart) is optional; context is configurable from 1–5 rounds. The switches are right below on this page, and in Settings.",
     "detail": "docs/DETAIL.en.md"
   }
 }

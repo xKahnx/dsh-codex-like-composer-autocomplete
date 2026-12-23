@@ -105,7 +105,7 @@ assert.ok(ghostReg, 'placeholder chain entry registered once a suggestion is pol
 assert.equal(typeof ghostReg.options.select, 'function')
 assert.equal(ghostReg.options.select({ sessionId: 'other' }), null)
 assert.deepEqual(ghostReg.options.select({ sessionId: 's1' }), { sessionId: 's1' })
-assert.ok(fetchLog.some((f) => f.url === '/composer-autocomplete/suggestion?sessionId=s1&onOpen=1'), 'poll tells the host the open-session preference')
+assert.ok(fetchLog.some((f) => f.url === '/composer-autocomplete/suggestion?sessionId=s1&onOpen=1&turns=1'), 'poll tells the host the open-session preference and context depth')
 
 // render ghost component
 refs.length = 0
@@ -150,6 +150,10 @@ function findButtons(node, out = []) {
   return out
 }
 function findNodes(node, pred, out = []) {
+  if (Array.isArray(node)) {
+    for (const c of node) findNodes(c, pred, out)
+    return out
+  }
   if (!node || typeof node !== 'object') return out
   if (pred(node)) out.push(node)
   if (Array.isArray(node.children)) for (const c of node.children) findNodes(c, pred, out)
@@ -160,6 +164,12 @@ function flatText(node) {
   if (typeof node === 'string' || typeof node === 'number') return String(node)
   if (Array.isArray(node)) return node.map(flatText).join('')
   return flatText(node.children)
+}
+function findSwitches(node) {
+  return findNodes(node, (n) => n.type === 'button' && n.props?.role === 'switch')
+}
+function findRadios(node) {
+  return findNodes(node, (n) => n.type === 'button' && n.props?.role === 'radio')
 }
 injectors.get('settings.section')()
 injectors.get('settings.section.icon')()
@@ -180,19 +190,26 @@ assert.equal(render(bundleCfgReg.component, { view: 'summary' }).tree, null, 'bu
 const bundleOut = render(bundleCfgReg.component, { view: 'page' })
 assert.equal(typeof bundleOut.tree.type, 'function', 'bundle config renders the settings component')
 const bundleInner = render(bundleOut.tree.type, bundleOut.tree.props || {})
-const bundleSwitches = findButtons(bundleInner.tree)
+const bundleSwitches = findSwitches(bundleInner.tree)
 assert.equal(bundleSwitches.length, 3, 'bundle page exposes all three switches directly')
 assert.deepEqual(bundleSwitches.map((b) => b.props['aria-checked']), [true, true, true])
+assert.equal(findRadios(bundleInner.tree).length, 5, 'bundle page also exposes the 1–5 context-round selector')
 assert.ok(flatText(bundleInner.tree).includes('settingsTitle'))
 assert.ok(flatText(bundleInner.tree).includes('settingsOpenLabel'), 'third option labels the open-session prediction')
+assert.ok(flatText(bundleInner.tree).includes('settingsTurnsLabel'), 'bundle page labels the context-round option')
 
 let settingsOut = render(settingsReg.component, {})
-let switches = findButtons(settingsOut.tree)
+let switches = findSwitches(settingsOut.tree)
 assert.equal(switches.length, 3, 'settings page has three switches')
 assert.equal(switches[0].props['aria-checked'], true, 'master switch mirrors enabled=true')
 assert.equal(switches[1].props['aria-checked'], true, 'escDismiss defaults to true')
 assert.equal(switches[2].props['aria-checked'], true, 'openSession defaults to true')
 assert.equal(switches[0].props.role, 'switch')
+const initialRadios = findRadios(settingsOut.tree)
+assert.equal(initialRadios.length, 5, 'context rounds offers 1, 2, 3, 4 and 5')
+assert.deepEqual(initialRadios.map((b) => b.props['aria-checked']), [true, false, false, false, false], 'default context depth is 1 round')
+assert.ok(initialRadios[0].props.style.background.includes('brand-primary'), 'selected round uses the theme brand color')
+assert.ok(flatText(initialRadios[4]).includes('5'), 'fifth button is labelled 5')
 // The switch must be visibly self-describing without depending on a stylesheet:
 // inline layout, a real track + thumb element (no ::after), and an on/off word.
 assert.equal(switches[0].props.style.display, 'inline-flex', 'switch layout is inline, not stylesheet-only')
@@ -212,28 +229,28 @@ assert.ok(/var\(--dsw-alias-/.test(track0.props.style.background), 'track uses a
 switches[2].props.onClick()
 assert.equal(JSON.parse(storage.get('dsh-composer-autocomplete:prefs')).openSession, false)
 settingsOut = render(settingsReg.component, {})
-assert.equal(findButtons(settingsOut.tree)[2].props['aria-checked'], false)
-assert.ok(flatText(findButtons(settingsOut.tree)[2]).includes(':switchOff'))
+assert.equal(findSwitches(settingsOut.tree)[2].props['aria-checked'], false)
+assert.ok(flatText(findSwitches(settingsOut.tree)[2]).includes(':switchOff'))
 const outPrefOff = render(toggleReg.component, { sessionId: 's1', inputActions: {} })
 for (const eff of outPrefOff.effects) { const d = eff.fn(); if (typeof d === 'function') effectCleanups.push(d) }
 await new Promise((resolve) => setTimeout(resolve, 25))
 assert.ok(fetchLog.some((f) => f.url === '/composer-autocomplete/state' && JSON.parse(f.body).predictOnOpen === false), 'turning the option off pushes predictOnOpen=false')
-assert.ok(fetchLog.some((f) => f.url === '/composer-autocomplete/suggestion?sessionId=s1&onOpen=0'), 'poll carries onOpen=0 while the option is off')
+assert.ok(fetchLog.some((f) => f.url === '/composer-autocomplete/suggestion?sessionId=s1&onOpen=0&turns=1'), 'poll carries onOpen=0 while the option is off')
 // turn it back on: poll carries onOpen=1 again
-findButtons(render(settingsReg.component, {}).tree)[2].props.onClick()
+findSwitches(render(settingsReg.component, {}).tree)[2].props.onClick()
 assert.equal(JSON.parse(storage.get('dsh-composer-autocomplete:prefs')).openSession, true)
 const outPrefOn = render(toggleReg.component, { sessionId: 's1', inputActions: {} })
 for (const eff of outPrefOn.effects) { const d = eff.fn(); if (typeof d === 'function') effectCleanups.push(d) }
 await new Promise((resolve) => setTimeout(resolve, 25))
-assert.ok(fetchLog.some((f) => f.url === '/composer-autocomplete/suggestion?sessionId=s1&onOpen=1'), 'poll carries onOpen=1 again after re-enabling')
+assert.ok(fetchLog.some((f) => f.url === '/composer-autocomplete/suggestion?sessionId=s1&onOpen=1&turns=1'), 'poll carries onOpen=1 again after re-enabling')
 
 // turn Esc-dismiss OFF → Esc must be left to DSH, suggestion must stay alive
 switches[1].props.onClick()
-assert.deepEqual(JSON.parse(storage.get('dsh-composer-autocomplete:prefs')), { escDismiss: false, openSession: true })
+assert.deepEqual(JSON.parse(storage.get('dsh-composer-autocomplete:prefs')), { escDismiss: false, openSession: true, contextTurns: 1 })
 settingsOut = render(settingsReg.component, {})
-assert.equal(findButtons(settingsOut.tree)[1].props['aria-checked'], false)
-assert.ok(flatText(findButtons(settingsOut.tree)[1]).includes(':switchOff'), 'checked=false renders the off word')
-assert.equal(findNodes(findButtons(settingsOut.tree)[1], (n) => n.props?.className === 'dsh-ca-switch-thumb')[0].props.style.transform, 'translateX(0px)')
+assert.equal(findSwitches(settingsOut.tree)[1].props['aria-checked'], false)
+assert.ok(flatText(findSwitches(settingsOut.tree)[1]).includes(':switchOff'), 'checked=false renders the off word')
+assert.equal(findNodes(findSwitches(settingsOut.tree)[1], (n) => n.props?.className === 'dsh-ca-switch-thumb')[0].props.style.transform, 'translateX(0px)')
 let preventedPass = false
 listeners.window.keydown({ defaultPrevented: false, isComposing: false, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, key: 'Escape', preventDefault() { preventedPass = true }, stopPropagation() {} })
 assert.equal(preventedPass, false, 'with escDismiss=false Esc is not intercepted')
@@ -241,8 +258,37 @@ assert.ok(slotRegistrations.some((r) => r.id === ghostReg.id), 'suggestion survi
 assert.ok(!fetchLog.some((f) => f.url === '/composer-autocomplete/dismiss'), 'no dismiss sent when Esc is disabled')
 
 // turn Esc-dismiss back ON
-findButtons(render(settingsReg.component, {}).tree)[1].props.onClick()
-assert.deepEqual(JSON.parse(storage.get('dsh-composer-autocomplete:prefs')), { escDismiss: true, openSession: true })
+findSwitches(render(settingsReg.component, {}).tree)[1].props.onClick()
+assert.deepEqual(JSON.parse(storage.get('dsh-composer-autocomplete:prefs')), { escDismiss: true, openSession: true, contextTurns: 1 })
+
+// context rounds selector: choose 3 rounds → persisted, visible, and sent to
+// the Host both through /state and on every poll.
+{
+  let view = render(settingsReg.component, {})
+  const radios = findRadios(view.tree)
+  assert.equal(typeof radios[2].props.onClick, 'function')
+  radios[2].props.onClick()
+  const saved = JSON.parse(storage.get('dsh-composer-autocomplete:prefs'))
+  assert.equal(saved.contextTurns, 3, 'clicking 3 stores contextTurns=3')
+  assert.deepEqual({ ...saved, contextTurns: 1 }, { escDismiss: true, openSession: true, contextTurns: 1 }, 'changing rounds keeps the other prefs')
+  view = render(settingsReg.component, {})
+  const after = findRadios(view.tree)
+  assert.deepEqual(after.map((b) => b.props['aria-checked']), [false, false, true, false, false], 'the chosen round is highlighted')
+  assert.equal(after[2].props['aria-label'], 'composer-autocomplete:settingsTurnsLabel 3')
+  assert.ok(flatText(after[2]).includes('3'), 'selected button shows its number')
+  // the row keeps the same inline, pseudo-element-free styling
+  assert.equal(after[0].props.style.cursor, 'pointer')
+  assert.ok(/var\(--dsw-alias-/.test(after[2].props.style.background))
+
+  const outTurns = render(toggleReg.component, { sessionId: 's1', inputActions: {} })
+  for (const eff of outTurns.effects) { const d = eff.fn(); if (typeof d === 'function') effectCleanups.push(d) }
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.ok(fetchLog.some((f) => f.url === '/composer-autocomplete/state' && JSON.parse(f.body).contextTurns === 3), 'state push carries contextTurns=3')
+  assert.ok(fetchLog.some((f) => f.url === '/composer-autocomplete/suggestion?sessionId=s1&onOpen=1&turns=3'), 'poll carries turns=3')
+  // back to 1 round so later checks stay on defaults
+  findRadios(render(settingsReg.component, {}).tree)[0].props.onClick()
+  assert.equal(JSON.parse(storage.get('dsh-composer-autocomplete:prefs')).contextTurns, 1)
+}
 
 // Esc explicitly dismisses the still-alive suggestion.
 let prevented2 = false
@@ -253,15 +299,15 @@ await new Promise((resolve) => setTimeout(resolve, 10))
 assert.ok(fetchLog.some((f) => f.url === '/composer-autocomplete/dismiss'), 'dismiss sent to host after Esc')
 
 // master switch in Settings drives the same enabled store as the toolbar button
-switches = findButtons(render(settingsReg.component, {}).tree)
+switches = findSwitches(render(settingsReg.component, {}).tree)
 assert.equal(switches[0].props['aria-checked'], true)
 switches[0].props.onClick()
 assert.equal(storage.get('dsh-composer-autocomplete:enabled'), '0', 'settings master switch turns autocomplete off')
-assert.equal(findButtons(render(settingsReg.component, {}).tree)[0].props['aria-checked'], false)
-assert.ok(flatText(findButtons(render(settingsReg.component, {}).tree)[0]).includes(':switchOff'))
+assert.equal(findSwitches(render(settingsReg.component, {}).tree)[0].props['aria-checked'], false)
+assert.ok(flatText(findSwitches(render(settingsReg.component, {}).tree)[0]).includes(':switchOff'))
 
 // ---- prediction failure is surfaced inline (and as a toolbar dot) ----
-findButtons(render(settingsReg.component, {}).tree)[0].props.onClick()
+findSwitches(render(settingsReg.component, {}).tree)[0].props.onClick()
 assert.equal(storage.get('dsh-composer-autocomplete:enabled'), '1', 'master switch back on for error-hint test')
 const previousFetch = fetchImpl
 const errSid = 'err1'

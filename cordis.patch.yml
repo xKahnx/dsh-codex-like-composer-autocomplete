@@ -13,4 +13,5 @@
         maxOutputTokens: 512
         maxSuggestionChars: 120
         maxInputChars: 3600
+        contextTurns: 1
         timeoutMs: 25000

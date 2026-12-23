@@ -28,6 +28,7 @@ const DEFAULTS = {
   maxOutputTokens: 512,
   maxSuggestionChars: 120,
   maxInputChars: 3600,
+  contextTurns: 1,
   timeoutMs: 25000,
   presenceTtlMs: 15000,
 }
@@ -151,6 +152,51 @@ export function pickLastExchange(events) {
 }
 
 /**
+ * The most recent completed human/assistant exchanges in a session log
+ * (oldest → newest, at most `maxTurns`). A turn only counts once it ends as
+ * `completed` with both a real human prompt and assistant text; interrupted
+ * or still-running turns are ignored. Used to seed multi-round context after
+ * a restart or when opening a past session.
+ */
+export function pickRecentExchanges(events, maxTurns = 5) {
+  const limit = Math.max(1, Math.min(5, Math.round(Number(maxTurns) || 5)))
+  const list = []
+  let user = ''
+  let assistant = ''
+  let hasHuman = false
+  for (const ev of Array.isArray(events) ? events : []) {
+    if (!ev || typeof ev.type !== 'string') continue
+    if (ev.type === 'turn/start') {
+      user = ''
+      assistant = ''
+      hasHuman = false
+    } else if (ev.type === 'user/message') {
+      const data = ev.data
+      if (data && data.source && data.source.kind === 'user') {
+        const text = extractText(data.content)
+        if (text) {
+          user = text
+          assistant = ''
+          hasHuman = true
+        }
+      }
+    } else if (ev.type === 'assistant/message') {
+      const text = extractText(ev.data?.message?.content)
+      if (text) assistant = text
+    } else if (ev.type === 'turn/end') {
+      if (ev.data?.reason?.kind === 'completed' && hasHuman && user && assistant) {
+        list.push({ user, assistant })
+        if (list.length > limit) list.shift()
+      }
+      user = ''
+      assistant = ''
+      hasHuman = false
+    }
+  }
+  return list
+}
+
+/**
  * The last model selection recorded in a session log: `model/selection`
  * events and per-request `request/header` configs both name provider + model.
  * Used to follow the model the conversation itself is using.
@@ -174,6 +220,12 @@ export function pickSessionModel(events) {
   return model
 }
 
+/** Clamp a user-supplied context-round count to the supported 1–5 range. */
+export function clampContextTurns(value, fallback = 1) {
+  const n = Number(value)
+  return Number.isInteger(n) && n >= 1 && n <= 5 ? n : fallback
+}
+
 export const name = 'composer-autocomplete'
 export const inject = ['llm', 'webServer']
 
@@ -184,6 +236,9 @@ export function apply(ctx, rawConfig = {}) {
   const timeoutMs = Math.max(100, Math.min(120000, Number(cfg.timeoutMs) || DEFAULTS.timeoutMs))
   const maxInputChars = Math.max(400, Math.min(20000, Number(cfg.maxInputChars) || DEFAULTS.maxInputChars))
   const presenceTtlMs = DEFAULTS.presenceTtlMs
+  // How many recent completed exchanges are included in each prediction.
+  // 1–5; the Client mirrors this preference from its settings UI (`turns=`).
+  let contextTurns = clampContextTurns(cfg.contextTurns, 1)
 
   let disposed = false
   let enabled = false
@@ -196,7 +251,7 @@ export function apply(ctx, rawConfig = {}) {
   // turned the option off; `/state` may also carry it.
   let predictOnOpen = true
   let idSeq = 0
-  /** @type {Map<string, {lastUser:string,lastAssistant:string,lastEvent:string,lastEventAt:number,completed:boolean,initialized:boolean,historyLoading:boolean,epoch:number,sessionModel:null|{provider:string,model:string},resolved:null|{provider:string,model:string,source:string},suggestion:null|{id:number,text:string,createdAt:number},status:'idle'|'generating'|'ready'|'error',error:string|null,token:null|symbol,abort:null|AbortController,timer:any,key:string,triedKey:string}>} */
+  /** @type {Map<string, {exchanges:Array<{user:string,assistant:string}>,currentUser:string,currentAssistant:string,lastEvent:string,lastEventAt:number,completed:boolean,initialized:boolean,historyLoading:boolean,epoch:number,sessionModel:null|{provider:string,model:string},resolved:null|{provider:string,model:string,source:string},suggestion:null|{id:number,text:string,createdAt:number},status:'idle'|'generating'|'ready'|'error',error:string|null,token:null|symbol,abort:null|AbortController,timer:any,key:string,triedKey:string}>} */
   const states = new Map()
   const presence = new Map()
 
@@ -209,7 +264,11 @@ export function apply(ctx, rawConfig = {}) {
 
   function newState() {
     return {
-      lastUser: '', lastAssistant: '', lastEvent: '', lastEventAt: 0,
+      // exchanges: completed human/assistant pairs, oldest → newest (max 5).
+      // The in-progress turn lives in currentUser/currentAssistant and only
+      // enters `exchanges` when it ends as `completed`.
+      exchanges: [], currentUser: '', currentAssistant: '',
+      lastEvent: '', lastEventAt: 0,
       // completed: the last turn ended as `completed`; only then may we predict.
       // initialized: either live events or a log read now own this session's
       //   transcript, so GET polling never re-reads history for it.
@@ -261,15 +320,57 @@ export function apply(ctx, rawConfig = {}) {
   }
 
   function buildPredictionInput(st) {
-    const userLimit = Math.max(200, Math.floor(maxInputChars * 0.4))
-    const assistantLimit = Math.max(300, maxInputChars - userLimit - 120)
-    const userText = tailChars(st.lastUser, userLimit)
-    const assistantText = tailChars(st.lastAssistant, assistantLimit)
-    return `【用户刚才说】\n${userText}\n\n【助手刚才回复】\n${assistantText}\n\n请预测用户接下来最可能输入的一句话：`
+    const all = Array.isArray(st.exchanges) ? st.exchanges : []
+    const keep = clampContextTurns(contextTurns, 1)
+    const picked = all.slice(-keep)
+    if (!picked.length) return ''
+    const latest = picked[picked.length - 1]
+    const older = picked.slice(0, -1)
+    // Reserve room for labels and instructions; keep the latest human prompt
+    // intact first (up to 35% of the budget), then give the rest to its reply
+    // and to older rounds. The transcript never exceeds maxInputChars, so
+    // choosing more rounds does not mean unbounded input cost.
+    const overhead = 260
+    const usable = Math.max(400, maxInputChars - overhead)
+    const latestUserLimit = Math.max(160, Math.min(1400, Math.floor(usable * 0.35)))
+    const latestUser = tailChars(latest.user, latestUserLimit)
+    const olderReserve = older.length ? Math.floor(usable * 0.2) : 0
+    const latestAssistantLimit = Math.max(160, usable - Array.from(latestUser).length - olderReserve)
+    const latestAssistant = tailChars(latest.assistant, latestAssistantLimit)
+    const usedByLatest = Array.from(latestUser).length + Array.from(latestAssistant).length
+    const remaining = Math.max(0, usable - usedByLatest)
+    const olderIncluded = []
+    if (older.length && remaining >= 60 * older.length) {
+      const share = Math.floor(remaining / older.length)
+      for (const ex of older) {
+        const uLimit = Math.max(30, Math.floor(share * 0.4))
+        const user = tailChars(ex.user, uLimit)
+        const aLimit = Math.max(20, share - Array.from(user).length - 4)
+        const assistant = tailChars(ex.assistant, aLimit)
+        olderIncluded.push({ user, assistant })
+      }
+    }
+    const parts = []
+    if (olderIncluded.length) {
+      parts.push(`【更早的对话（前 ${olderIncluded.length} 轮，过长时只保留末尾）】`)
+      for (const ex of olderIncluded) {
+        parts.push(`用户：${ex.user}`)
+        parts.push(`助手：${ex.assistant}`)
+        parts.push('')
+      }
+    }
+    parts.push('【最近一轮对话】')
+    parts.push(`用户：${latestUser}`)
+    parts.push(`助手：${latestAssistant}`)
+    parts.push('')
+    parts.push('请预测用户（也就是最后提问的一方）接下来最可能输入的一句话：')
+    return parts.join('\n')
   }
 
   function keyFor(st) {
-    return st.lastUser + '\u0000' + st.lastAssistant
+    const keep = clampContextTurns(contextTurns, 1)
+    const picked = (Array.isArray(st.exchanges) ? st.exchanges : []).slice(-keep)
+    return String(keep) + '\u0000' + picked.map((ex) => ex.user + '\u0001' + ex.assistant).join('\u0002')
   }
 
   /**
@@ -314,12 +415,14 @@ export function apply(ctx, rawConfig = {}) {
         st.initialized = true
         if (events) {
           const hx = pickLastExchange(events)
-          st.lastUser = hx.user
-          st.lastAssistant = hx.assistant
-          st.completed = hx.completed
+          const recent = pickRecentExchanges(events, 5)
+          st.exchanges = recent
+          st.currentUser = ''
+          st.currentAssistant = ''
+          st.completed = Boolean(hx.completed && recent.length)
           const recordedModel = pickSessionModel(events)
           if (recordedModel) st.sessionModel = recordedModel
-          if (hx.user || hx.assistant) {
+          if (recent.length) {
             st.lastEvent = 'history'
             st.lastEventAt = Date.now()
           }
@@ -580,7 +683,8 @@ export function apply(ctx, rawConfig = {}) {
   function maybeGenerate(sid, st) {
     if (disposed || !enabled || !isPresent(sid)) return
     if (!st.completed) return
-    if (!st.lastUser.trim() || !st.lastAssistant.trim()) return
+    const latest = Array.isArray(st.exchanges) ? st.exchanges[st.exchanges.length - 1] : null
+    if (!latest || !latest.user.trim() || !latest.assistant.trim()) return
     const key = keyFor(st)
     if (st.status === 'generating') return
     if (st.triedKey === key) return
@@ -613,8 +717,8 @@ export function apply(ctx, rawConfig = {}) {
     switch (event.type) {
       case 'turn/start': {
         cancelPending(st)
-        st.lastUser = ''
-        st.lastAssistant = ''
+        st.currentUser = ''
+        st.currentAssistant = ''
         st.suggestion = null
         st.error = null
         st.status = 'idle'
@@ -628,8 +732,8 @@ export function apply(ctx, rawConfig = {}) {
         if (data && data.source && data.source.kind === 'user') {
           const text = extractText(data.content)
           if (text) {
-            st.lastUser = text
-            st.lastAssistant = ''
+            st.currentUser = text
+            st.currentAssistant = ''
             st.completed = false
           }
         }
@@ -637,11 +741,19 @@ export function apply(ctx, rawConfig = {}) {
       }
       case 'assistant/message': {
         const text = extractText(event.data?.message?.content)
-        if (text) st.lastAssistant = text
+        if (text) st.currentAssistant = text
         break
       }
       case 'turn/end': {
-        st.completed = event.data?.reason?.kind === 'completed'
+        if (event.data?.reason?.kind === 'completed' && st.currentUser && st.currentAssistant) {
+          st.exchanges.push({ user: st.currentUser, assistant: st.currentAssistant })
+          while (st.exchanges.length > 5) st.exchanges.shift()
+          st.completed = true
+        } else {
+          st.completed = false
+        }
+        st.currentUser = ''
+        st.currentAssistant = ''
         if (st.completed) maybeGenerate(sid, st)
         break
       }
@@ -651,6 +763,17 @@ export function apply(ctx, rawConfig = {}) {
   }
 
   // ---- same-origin routes used by the Client half ----------------------------
+
+  function applyContextTurns(next) {
+    const n = clampContextTurns(next, contextTurns)
+    if (n === contextTurns) return false
+    contextTurns = n
+    // Existing suggestions were built from a different depth: drop them and
+    // allow the next poll/turn to predict again with the new context size.
+    clearAll()
+    log('context turns changed', { contextTurns })
+    return true
+  }
 
   function registerRoutes() {
     const disposers = []
@@ -684,14 +807,24 @@ export function apply(ctx, rawConfig = {}) {
       let st = states.get(sid)
       if (enabled) {
         presence.set(sid, Date.now())
+        const turnsParam = url.searchParams.get('turns')
+        if (turnsParam !== null) {
+          const parsedTurns = Number(turnsParam)
+          if (Number.isInteger(parsedTurns) && parsedTurns >= 1 && parsedTurns <= 5) applyContextTurns(parsedTurns)
+        }
         const openParam = url.searchParams.get('onOpen')
         const allowOpenPredict = openParam === null ? predictOnOpen : openParam !== '0'
-        if (allowOpenPredict) {
-          if (!st) st = stateOf(sid)
-          // A composer is open on this session right now: if this Host has not
-          // seen its events yet, read the log once and predict from it.
-          if (!st.initialized) ensureHistory(sid, st)
-          else maybeGenerate(sid, st)
+        if (!st && allowOpenPredict) st = stateOf(sid)
+        if (st) {
+          if (!st.initialized) {
+            // A composer is open on this session right now: if this Host has
+            // not seen its events yet, read the log once and predict from it.
+            if (allowOpenPredict) ensureHistory(sid, st)
+          } else {
+            // Safe even when opening a session should not predict: triedKey
+            // dedupes, so this only regenerates after reset (e.g. depth change).
+            maybeGenerate(sid, st)
+          }
         }
       }
       sendJson(res, 200, {
@@ -700,18 +833,28 @@ export function apply(ctx, rawConfig = {}) {
         status: st?.status || 'idle',
         suggestion: st?.suggestion || null,
         error: st?.error || null,
+        contextTurns,
       })
     })
 
     route('POST', '/composer-autocomplete/state', async (req, res) => {
       const body = await readJsonBody(req)
       if (typeof body?.enabled !== 'boolean') { sendJson(res, 400, { ok: false, error: 'enabled must be a boolean' }); return }
+      let nextTurns = null
+      if (body.contextTurns !== undefined) {
+        if (!Number.isInteger(body.contextTurns) || body.contextTurns < 1 || body.contextTurns > 5) {
+          sendJson(res, 400, { ok: false, error: 'contextTurns must be an integer from 1 to 5' })
+          return
+        }
+        nextTurns = body.contextTurns
+      }
       const next = body.enabled
       if (!next && enabled) clearAll()
       enabled = next
       if (typeof body.predictOnOpen === 'boolean') predictOnOpen = body.predictOnOpen
+      if (nextTurns !== null) applyContextTurns(nextTurns)
       log(enabled ? 'enabled by client' : 'disabled by client')
-      sendJson(res, 200, { ok: true, enabled, predictOnOpen })
+      sendJson(res, 200, { ok: true, enabled, predictOnOpen, contextTurns })
     })
 
     route('POST', '/composer-autocomplete/dismiss', async (req, res) => {
@@ -750,11 +893,12 @@ export function apply(ctx, rawConfig = {}) {
           suggestionChars: st.suggestion ? Array.from(st.suggestion.text).length : 0,
           error: st.error, lastEvent: st.lastEvent, lastEventAt: st.lastEventAt,
           initialized: st.initialized, completed: st.completed,
+          exchanges: Array.isArray(st.exchanges) ? st.exchanges.length : 0,
           sessionModel: st.sessionModel || null, resolved: st.resolved || null,
           present: present.includes(sid),
         })
       }
-      sendJson(res, 200, { ok: true, enabled, predictOnOpen, config: { provider: cfg.provider, model: cfg.model, maxOutputTokens, maxSuggestionChars, maxInputChars, timeoutMs }, present, sessions })
+      sendJson(res, 200, { ok: true, enabled, predictOnOpen, contextTurns, config: { provider: cfg.provider, model: cfg.model, maxOutputTokens, maxSuggestionChars, maxInputChars, contextTurns, timeoutMs }, present, sessions })
     })
 
     return disposers

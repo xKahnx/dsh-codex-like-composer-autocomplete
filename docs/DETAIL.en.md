@@ -4,9 +4,10 @@
 - **Enable autocomplete**: master switch, shared with the ✨ button in the composer toolbar.
 - **Esc dismisses the suggestion**: turn it off to leave `Esc` to DSH; the suggestion then ends on send or when the master switch is turned off.
 - **Predict when opening a session** (default on): the first time any new or past session is opened in a DSH run — including after a restart — its latest completed exchange is read and predicted once. Each session keeps its own suggestion. When off, prediction happens only after each completed assistant reply.
+- **Context rounds**: pick `1 / 2 / 3 / 4 / 5` below (default 1). Each prediction includes that many recent completed "your prompt + assistant reply" rounds. More rounds give better context but send more input tokens and cost more; total text stays capped by `maxInputChars`. 2–3 rounds often help, 5 is plenty.
 - **Automatic model choice**: follows the model the current session is using (no DeepSeek account login required; other models work too), falls back to other candidates if that route fails, and can be pinned via `provider` / `model` in `cordis.patch.yml`.
 - **Visible failures**: if every candidate fails, the empty composer shows `⚠ Autocomplete unavailable: <reason>` and ✨ gets a red dot; Esc dismisses the hint. Per-session state is available from `GET /composer-autocomplete/status`.
 
-Only the latest human/assistant exchange's plain text is sent to the finally selected model; suggestions are never written to session logs. Each session's first open per DSH run makes one extra model call. Full install, configuration and privacy notes are in `README.md` in the project folder.
+Only the latest N completed human/assistant rounds' plain text (N = your chosen context depth) is sent to the finally selected model; suggestions are never written to session logs. Each session's first open per DSH run makes one extra model call. Full install, configuration and privacy notes are in `README.md` in the project folder.
 
 **First run:** the master switch is off by default; turning it on makes one extra helper-model call per completed reply, adding a small cost to your usage. Leave the switches as they are for now if you like — all three can be changed here or in Settings → Autocomplete at any time.

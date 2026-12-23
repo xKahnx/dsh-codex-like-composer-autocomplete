@@ -44,7 +44,10 @@ window.__ModuleLoader__.load({
       settingsEscLabel: '按 Esc 忽略建议',
       settingsEscDesc: '开启：灰字显示时按 Esc 立即销毁本轮建议，下一轮才重新预测。关闭：Esc 不处理自动补全，建议只在本轮发送消息或关闭开关时失效（更接近 Codex 的行为）。',
       settingsOpenLabel: '打开会话时自动补全',
-      settingsOpenDesc: '开启：首次打开一个新会话或旧会话（包括重启 DSH 之后）时，读取该会话最后一轮完整的问答并预测一次，每个会话各自独立。关闭：只在每轮助手回复结束后预测。',
+      settingsOpenDesc: '开启：首次打开一个新会话或旧会话（包括重启 DSH 之后）时，读取该会话最近的已完成对话并预测一次，每个会话各自独立。关闭：只在每轮助手回复结束后预测。',
+      settingsTurnsLabel: '上下文轮数',
+      settingsTurnsDesc: '预测时带上最近几轮完整的「你问 + 助手答」。越多越能结合前文揣测你的想法，但每次发送的输入更长、费用更高；可选 1–5 轮，默认 1 轮，总字数仍受 maxInputChars 限制。',
+      turnUnit: '轮',
       settingsNote: '设置即时生效，保存在当前浏览器的本地存储里。',
       switchOn: '已开启',
       switchOff: '已关闭',
@@ -64,7 +67,10 @@ window.__ModuleLoader__.load({
       settingsEscLabel: 'Esc dismisses the suggestion',
       settingsEscDesc: 'On: pressing Esc while the ghost suggestion is visible immediately discards it for this round. Off: Esc is left alone; the suggestion only ends when this turn is sent or the toggle is turned off (closer to Codex).',
       settingsOpenLabel: 'Predict when opening a session',
-      settingsOpenDesc: 'On: the first time a new or past session is opened (including after restarting DSH), its latest completed human/assistant exchange is read and predicted once; each session keeps its own suggestion. Off: predict only after each completed assistant reply.',
+      settingsOpenDesc: 'On: the first time a new or past session is opened (including after restarting DSH), its recent completed exchange(s) are read and predicted once; each session keeps its own suggestion. Off: predict only after each completed assistant reply.',
+      settingsTurnsLabel: 'Context rounds',
+      settingsTurnsDesc: 'How many recent completed rounds (your prompt + the assistant reply) are sent when predicting. More rounds give better context but cost more input tokens; choose 1–5, default 1. Total input stays capped by maxInputChars.',
+      turnUnit: '',
       settingsNote: 'Changes apply immediately and are stored in this browser’s local storage.',
       switchOn: 'On',
       switchOff: 'Off',
@@ -81,6 +87,8 @@ window.__ModuleLoader__.load({
 .dsh-ca-ghost{color:var(--dsw-alias-label-secondary);opacity:.66}
 .dsh-ca-switch:hover .dsh-ca-switch-track{filter:brightness(1.08)}
 .dsh-ca-switch:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#4d6bfe);outline-offset:3px;border-radius:8px}
+.dsh-ca-seg-btn:hover{filter:brightness(1.08)}
+.dsh-ca-seg-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#4d6bfe);outline-offset:2px}
 `
 
     function IconSparkles() {
@@ -103,8 +111,12 @@ window.__ModuleLoader__.load({
 
     let enabled = readEnabled()
     let sugRevision = 0
+    function normalizeTurns(value) {
+      const n = Number(value)
+      return Number.isInteger(n) && n >= 1 && n <= 5 ? n : 1
+    }
     function loadPrefs() {
-      const fallback = { escDismiss: true, openSession: true }
+      const fallback = { escDismiss: true, openSession: true, contextTurns: 1 }
       try {
         const raw = window.localStorage.getItem(PREFS_KEY)
         if (!raw) return fallback
@@ -112,6 +124,7 @@ window.__ModuleLoader__.load({
         return {
           escDismiss: typeof parsed?.escDismiss === 'boolean' ? parsed.escDismiss : true,
           openSession: typeof parsed?.openSession === 'boolean' ? parsed.openSession : true,
+          contextTurns: normalizeTurns(parsed?.contextTurns),
         }
       } catch { return fallback }
     }
@@ -144,11 +157,16 @@ window.__ModuleLoader__.load({
       notifyPrefs()
     }
 
+    function setContextTurns(value) {
+      setPref('contextTurns', normalizeTurns(value))
+    }
+
     function warn(...args) { try { console.warn('[composer-autocomplete]', ...args) } catch { /* ignore */ } }
 
-    function pushEnabledState(value, openSession) {
+    function pushEnabledState(value, openSession, contextTurns) {
       const body = { enabled: Boolean(value) }
       if (typeof openSession === 'boolean') body.predictOnOpen = openSession
+      if (Number.isInteger(contextTurns) && contextTurns >= 1 && contextTurns <= 5) body.contextTurns = contextTurns
       try {
         fetch(API + '/state', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -236,7 +254,7 @@ window.__ModuleLoader__.load({
       try { window.localStorage.setItem(ENABLED_KEY, enabled ? '1' : '0') } catch { /* ignore */ }
       if (!enabled) clearLocalSuggestions()
       notifyEnabled()
-      pushEnabledState(enabled, prefs.openSession)
+      pushEnabledState(enabled, prefs.openSession, prefs.contextTurns)
     }
 
     function dismissSuggestion(sid) {
@@ -328,6 +346,7 @@ window.__ModuleLoader__.load({
         // including after a restart). Sent with every poll so the Host never
         // has to guess it from a stale default.
         const openSession = current.openSession !== false
+        const contextTurns = normalizeTurns(current.contextTurns)
         const sid = props.sessionId
         const issue = sid ? issues.get(sid) : null
         const title = (on ? t('toggleOnTitle') : t('toggleOffTitle')) +
@@ -336,8 +355,8 @@ window.__ModuleLoader__.load({
         // Tell the Host our persisted state whenever the toggle, session or
         // the open-session preference changes.
         useEffect(() => {
-          pushEnabledState(on, openSession)
-        }, [on, sid, openSession])
+          pushEnabledState(on, openSession, contextTurns)
+        }, [on, sid, openSession, contextTurns])
 
         // Poll while ON: refreshes presence and syncs the Host's suggestion
         // for this session into the shared store.
@@ -349,11 +368,11 @@ window.__ModuleLoader__.load({
           const tick = async () => {
             ctrl = new AbortController()
             try {
-              const res = await fetch(API + '/suggestion?sessionId=' + encodeURIComponent(sid) + '&onOpen=' + (openSession ? '1' : '0'), { cache: 'no-store', signal: ctrl.signal })
+              const res = await fetch(API + '/suggestion?sessionId=' + encodeURIComponent(sid) + '&onOpen=' + (openSession ? '1' : '0') + '&turns=' + contextTurns, { cache: 'no-store', signal: ctrl.signal })
               if (!res.ok) throw new Error('HTTP ' + res.status)
               const j = await res.json()
               if (dead || !j || !j.ok) return
-              if (typeof j.enabled === 'boolean' && j.enabled !== enabled) pushEnabledState(enabled, openSession)
+              if (typeof j.enabled === 'boolean' && j.enabled !== enabled) pushEnabledState(enabled, openSession, contextTurns)
               if (j.suggestion && typeof j.suggestion.text === 'string') {
                 mutedIssues.delete(sid)
                 updateSuggestion(sid, j.suggestion)
@@ -381,7 +400,7 @@ window.__ModuleLoader__.load({
             if (timer) clearTimeout(timer)
             if (ctrl) ctrl.abort()
           }
-        }, [on, sid, openSession])
+        }, [on, sid, openSession, contextTurns])
 
         return h(React.Fragment, null,
           h('style', { key: 'css' }, CSS),
@@ -436,6 +455,22 @@ window.__ModuleLoader__.load({
       track: { position: 'relative', display: 'inline-block', flex: 'none', width: '42px', height: '24px', borderRadius: '999px', transition: 'background-color .15s ease' },
       thumb: { position: 'absolute', top: '3px', left: '3px', width: '18px', height: '18px', borderRadius: '50%', boxShadow: '0 1px 2px rgba(0,0,0,.3)', transition: 'transform .15s ease, background-color .15s ease' },
       state: { minWidth: '3em', textAlign: 'left' },
+      segments: {
+        display: 'inline-flex', alignItems: 'center', gap: '4px', flex: 'none', padding: '3px', borderRadius: '10px',
+        background: 'var(--dsw-alias-bg-layer-2, rgba(128,128,128,.14))',
+        border: '0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,.32))',
+      },
+      segment: {
+        minWidth: '34px', height: '26px', padding: '0 7px', border: 0, borderRadius: '7px',
+        background: 'transparent', color: 'var(--dsw-alias-label-secondary, inherit)',
+        font: 'inherit', fontSize: '12px', lineHeight: '26px', textAlign: 'center', cursor: 'pointer',
+        transition: 'background-color .12s ease, color .12s ease',
+      },
+      segmentActive: {
+        background: 'var(--dsw-alias-brand-primary, #111827)',
+        color: 'var(--dsw-alias-bg-layer-1, #ffffff)',
+        fontWeight: 600,
+      },
     }
 
     function makeSettings(t) {
@@ -476,6 +511,20 @@ window.__ModuleLoader__.load({
           ),
           control,
         )
+        const turns = normalizeTurns(current.contextTurns)
+        const turnLabel = t('turnUnit')
+        const turnsControl = h('div', {
+          role: 'radiogroup', 'aria-label': t('settingsTurnsLabel'), className: 'dsh-ca-seg', style: SETTINGS_STYLE.segments,
+        }, [1, 2, 3, 4, 5].map((n) => {
+          const active = turns === n
+          return h('button', {
+            key: String(n), type: 'button', role: 'radio', 'aria-checked': active,
+            'aria-label': t('settingsTurnsLabel') + ' ' + n, title: t('settingsTurnsLabel') + ' ' + n,
+            className: 'dsh-ca-seg-btn' + (active ? ' dsh-ca-seg-active' : ''),
+            onClick: () => setContextTurns(n),
+            style: { ...SETTINGS_STYLE.segment, ...(active ? SETTINGS_STYLE.segmentActive : null) },
+          }, String(n) + turnLabel)
+        }))
         return h('div', { className: 'dsh-ca-page', style: SETTINGS_STYLE.page },
           h('style', { key: 'css' }, CSS),
           h('h2', { className: 'dsh-ca-title', style: SETTINGS_STYLE.title }, t('settingsTitle')),
@@ -485,6 +534,7 @@ window.__ModuleLoader__.load({
               row(t('settingsEnableLabel'), t('settingsEnableDesc'), switchButton(on, t('settingsEnableLabel'), () => setEnabled(!enabled)), true),
               row(t('settingsEscLabel'), t('settingsEscDesc'), switchButton(current.escDismiss, t('settingsEscLabel'), () => setPref('escDismiss', !prefs.escDismiss)), false),
               row(t('settingsOpenLabel'), t('settingsOpenDesc'), switchButton(current.openSession !== false, t('settingsOpenLabel'), () => setPref('openSession', !(prefs.openSession !== false))), false),
+              row(t('settingsTurnsLabel'), t('settingsTurnsDesc'), turnsControl, false),
             ),
           ),
           h('p', { className: 'dsh-ca-note', style: SETTINGS_STYLE.note }, t('settingsNote')),
