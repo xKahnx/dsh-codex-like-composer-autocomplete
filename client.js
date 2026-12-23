@@ -51,6 +51,34 @@ window.__ModuleLoader__.load({
       settingsMemoryLabel: '长期记忆（压缩早期对话）',
       settingsMemoryDesc: '开启：除了最近 N 轮原文，还会把更早的对话压缩成「用户原话 + 助手回复摘要」放在提示词前，最多回看前 30 轮（默认额外最多 1600 字）。能记住更早提过的要求，但会增加输入费用。默认关，想试再开。',
       settingsNote: '设置即时生效，保存在当前浏览器的本地存储里。',
+      statsTitle: '预测质量（今日）',
+      statsHint: '只记录数字指标，不保存提示词、建议原文或聊天内容。',
+      statsPredictions: '预测次数',
+      statsAbstain: '主动沉默率',
+      statsUnchanged: '原样采纳率',
+      statsEdited: '修改后采纳率',
+      statsIgnored: '完全忽略率',
+      statsLatency: '平均延迟',
+      statsSaved: '实际节省输入',
+      statsCost: '每千次预测成本',
+      statsCostUnset: '未填单价',
+      statsResolved: '已结算',
+      statsSavedUnit: ' 字',
+      statsTokensIn: '输入 tokens',
+      statsTokensOut: '输出 tokens',
+      statsOutcomeSuccess: '正常预测',
+      statsOutcomeAbstain: '主动沉默',
+      statsOutcomeTimeout: '超时',
+      statsOutcomeError: '错误',
+      statsVariants: '对照分组（轮数 · 长期记忆 · 提示词版本）',
+      statsNoVariants: '暂无数据：开启自动补全并完成几轮对话后，这里会出现统计。',
+      statsReset: '清空统计',
+      statsResetTitle: '清空所有预测统计（不可恢复）',
+      statsError: '统计读取失败：',
+      statsCostHint: '成本按 token 用量估算；在 cordis.patch.yml 填 priceInputPerM / priceOutputPerM（每百万 token 单价）后生效，默认 0 表示未配置。',
+      memoryOn: '长期记忆开',
+      memoryOff: '长期记忆关',
+      variantTurns: '轮数',
       switchOn: '已开启',
       switchOff: '已关闭',
       errorPrefix: '⚠ 自动补全暂不可用：',
@@ -76,6 +104,34 @@ window.__ModuleLoader__.load({
       settingsMemoryLabel: 'Long-term memory (compressed)',
       settingsMemoryDesc: 'On: besides the recent N full rounds, older conversations are compressed into "your own words + a short assistant gist" and placed before them — looking back up to 30 earlier rounds, with an extra cap of memoryChars (default 1600). Recalls earlier requirements but adds input cost. Off by default.',
       settingsNote: 'Changes apply immediately and are stored in this browser’s local storage.',
+      statsTitle: 'Prediction quality (today)',
+      statsHint: 'Numeric metrics only — prompts, suggestions and chat text are never stored in stats.',
+      statsPredictions: 'Predictions',
+      statsAbstain: 'Abstain rate',
+      statsUnchanged: 'Accepted unchanged',
+      statsEdited: 'Accepted then edited',
+      statsIgnored: 'Ignored',
+      statsLatency: 'Avg latency',
+      statsSaved: 'Typing saved',
+      statsCost: 'Cost / 1,000 predictions',
+      statsCostUnset: 'price unset',
+      statsResolved: 'resolved',
+      statsSavedUnit: ' chars',
+      statsTokensIn: 'input tokens',
+      statsTokensOut: 'output tokens',
+      statsOutcomeSuccess: 'predicted',
+      statsOutcomeAbstain: 'abstain',
+      statsOutcomeTimeout: 'timeout',
+      statsOutcomeError: 'error',
+      statsVariants: 'Comparison buckets (rounds · memory · prompt)',
+      statsNoVariants: 'No data yet. Turn autocomplete on and complete a few turns; numbers will appear here.',
+      statsReset: 'Reset stats',
+      statsResetTitle: 'Clear all prediction statistics (cannot be undone)',
+      statsError: 'Could not read stats: ',
+      statsCostHint: 'Cost is estimated from reported token usage. Fill priceInputPerM / priceOutputPerM in cordis.patch.yml (per million tokens); 0 means not configured.',
+      memoryOn: 'memory on',
+      memoryOff: 'memory off',
+      variantTurns: 'rounds',
       switchOn: 'On',
       switchOff: 'Off',
       errorPrefix: '⚠ Autocomplete unavailable: ',
@@ -138,6 +194,9 @@ window.__ModuleLoader__.load({
     const enabledListeners = new Set()
     const sugListeners = new Set()
     const prefsListeners = new Set()
+    const statsListeners = new Set()
+    let statsSnapshot = null      // last /composer-autocomplete/stats payload
+    let statsErrorText = ''
     const suggestions = new Map()      // sessionId -> { id, text }
     const issues = new Map()           // sessionId -> { message } (last prediction failure)
     const mutedIssues = new Map()      // sessionId -> message the user dismissed with Esc
@@ -148,12 +207,15 @@ window.__ModuleLoader__.load({
     function subscribeEnabled(fn) { enabledListeners.add(fn); return () => enabledListeners.delete(fn) }
     function subscribeSug(fn) { sugListeners.add(fn); return () => sugListeners.delete(fn) }
     function subscribePrefs(fn) { prefsListeners.add(fn); return () => prefsListeners.delete(fn) }
+    function subscribeStats(fn) { statsListeners.add(fn); return () => statsListeners.delete(fn) }
     function notifyEnabled() { for (const fn of [...enabledListeners]) { try { fn() } catch { /* ignore */ } } }
     function notifySug() { sugRevision += 1; for (const fn of [...sugListeners]) { try { fn() } catch { /* ignore */ } } }
     function notifyPrefs() { prefsRevision += 1; for (const fn of [...prefsListeners]) { try { fn() } catch { /* ignore */ } } }
+    function notifyStats() { for (const fn of [...statsListeners]) { try { fn() } catch { /* ignore */ } } }
     function useEnabled() { return useSyncExternalStore(subscribeEnabled, () => enabled) }
     function useSugRevision() { return useSyncExternalStore(subscribeSug, () => sugRevision) }
     function usePrefs() { return useSyncExternalStore(subscribePrefs, () => prefs) }
+    function useStats() { return useSyncExternalStore(subscribeStats, () => statsSnapshot) }
 
     function setPref(key, value) {
       if (prefs[key] === value) return
@@ -164,6 +226,34 @@ window.__ModuleLoader__.load({
 
     function setContextTurns(value) {
       setPref('contextTurns', normalizeTurns(value))
+    }
+
+    async function loadStatsView() {
+      try {
+        const res = await fetch(API + '/stats', { cache: 'no-store' })
+        if (!res.ok) throw new Error('HTTP ' + res.status)
+        const j = await res.json()
+        if (!j || !j.ok || !j.today) throw new Error(String(j?.error || 'invalid stats response'))
+        statsSnapshot = j
+        statsErrorText = ''
+      } catch (error) {
+        statsErrorText = String(error?.message || error)
+      }
+      notifyStats()
+    }
+
+    async function requestStatsReset() {
+      try {
+        const res = await fetch(API + '/stats/reset', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'reset' }),
+        })
+        if (!res.ok) throw new Error('HTTP ' + res.status)
+        await loadStatsView()
+      } catch (error) {
+        statsErrorText = String(error?.message || error)
+        notifyStats()
+      }
     }
 
     function warn(...args) { try { console.warn('[composer-autocomplete]', ...args) } catch { /* ignore */ } }
@@ -493,6 +583,16 @@ window.__ModuleLoader__.load({
       return function ComposerAutocompleteSettings() {
         const on = useEnabled()
         const current = usePrefs()
+        const liveStats = useStats()
+        // Refresh while the settings/detail page is open; the Host keeps the
+        // counters, this only reads them. In-flight polls stop after unmount.
+        useEffect(() => {
+          let stopped = false
+          const refresh = () => { if (!stopped) loadStatsView() }
+          refresh()
+          const timer = setInterval(refresh, 5000)
+          return () => { stopped = true; clearInterval(timer) }
+        }, [])
         // A real, visible pill switch: track + thumb + state word, all as
         // elements with inline styles so nothing depends on CSS pseudo-elements.
         const switchButton = (checked, label, onClick) => h('button', {
@@ -541,6 +641,95 @@ window.__ModuleLoader__.load({
             style: { ...SETTINGS_STYLE.segment, ...(active ? SETTINGS_STYLE.segmentActive : null) },
           }, String(n) + turnLabel)
         }))
+        // ---- prediction quality panel (today + per-variant breakdown) ----
+        const pct = (rate) => (typeof rate === 'number' && Number.isFinite(rate) ? (rate * 100).toFixed(1) + '%' : '—')
+        const fmtMs = (value) => (typeof value === 'number' && Number.isFinite(value) ? Math.round(value) + ' ms' : '—')
+        const formatVariant = (key) => {
+          const m = /^turns=(\d+);memory=(on|off);prompt=(.+)$/.exec(String(key || ''))
+          if (!m) return String(key || '')
+          return t('variantTurns') + ' ' + m[1] + ' · ' + (m[2] === 'on' ? t('memoryOn') : t('memoryOff')) + ' · ' + m[3]
+        }
+        const today = liveStats && liveStats.today ? liveStats.today : null
+        const statCell = (key, label, value) => h('div', {
+          key, className: 'dsh-ca-stat',
+          style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 },
+        },
+          h('span', { key: 'label', style: { fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-label-secondary, inherit)' } }, label),
+          h('span', { key: 'value', style: { fontSize: '18px', lineHeight: '26px', fontWeight: 600, color: 'var(--dsw-alias-label-primary, inherit)', whiteSpace: 'nowrap' } }, value),
+        )
+        const costText = (() => {
+          if (!today) return '—'
+          if (!liveStats.pricing || !liveStats.pricing.configured) return t('statsCostUnset')
+          const v = today.costPer1000
+          if (typeof v !== 'number' || !Number.isFinite(v)) return '—'
+          return String(liveStats.currency || '') + (v > 0 && v < 0.01 ? v.toFixed(6) : v.toFixed(4))
+        })()
+        const mutedText = { fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-label-secondary, inherit)' }
+        let statsContent
+        if (!today) {
+          statsContent = h('div', { style: { ...mutedText, padding: '14px 0' } },
+            statsErrorText ? t('statsError') + statsErrorText : t('statsNoVariants'))
+        } else {
+          const outcomes = today.outcomes || {}
+          const variants = Array.isArray(liveStats.variants) ? liveStats.variants : []
+          statsContent = h(React.Fragment, null,
+            h('div', {
+              className: 'dsh-ca-stats-grid',
+              style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '14px 18px', padding: '14px 0 10px' },
+            },
+              statCell('predictions', t('statsPredictions'), String(today.predictions || 0)),
+              statCell('abstain', t('statsAbstain'), pct(today.abstainRate)),
+              statCell('unchanged', t('statsUnchanged'), pct(today.unchangedRate)),
+              statCell('edited', t('statsEdited'), pct(today.editedRate)),
+              statCell('ignored', t('statsIgnored'), pct(today.ignoredRate)),
+              statCell('latency', t('statsLatency'), fmtMs(today.avgLatencyMs)),
+              statCell('saved', t('statsSaved'), (today.savedChars || 0) + t('statsSavedUnit')),
+              statCell('cost', t('statsCost'), costText),
+            ),
+            h('div', { style: mutedText },
+              t('statsOutcomeSuccess') + ' ' + (outcomes.PREDICTED || 0) + ' · ' +
+              t('statsOutcomeAbstain') + ' ' + (outcomes.ABSTAIN || 0) + ' · ' +
+              t('statsOutcomeTimeout') + ' ' + (outcomes.TIMEOUT || 0) + ' · ' +
+              t('statsOutcomeError') + ' ' + (outcomes.ERROR || 0) + ' · ' +
+              t('statsResolved') + ' ' + (today.resolved || 0)),
+            h('div', { style: { ...mutedText, marginTop: '2px' } },
+              t('statsTokensIn') + ' ' + (today.tokens?.input || 0) + ' · ' + t('statsTokensOut') + ' ' + (today.tokens?.output || 0)),
+            h('div', {
+              className: 'dsh-ca-stats-variants',
+              style: { borderTop: '0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,.25))', marginTop: '12px', paddingTop: '10px', display: 'flex', flexDirection: 'column', gap: '6px' },
+            },
+              h('div', { style: { fontSize: '12px', lineHeight: '18px', fontWeight: 500, color: 'var(--dsw-alias-label-primary, inherit)' } }, t('statsVariants')),
+              variants.length
+                ? variants.map((v) => h('div', {
+                  key: v.key, className: 'dsh-ca-stats-variant',
+                  style: { fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-label-secondary, inherit)' },
+                }, formatVariant(v.key) + ' — ' +
+                  t('statsPredictions') + ' ' + v.predictions + ' · ' +
+                  t('statsAbstain') + ' ' + pct(v.abstainRate) + ' · ' +
+                  t('statsUnchanged') + ' ' + pct(v.unchangedRate) + ' · ' +
+                  t('statsEdited') + ' ' + pct(v.editedRate) + ' · ' +
+                  t('statsIgnored') + ' ' + pct(v.ignoredRate) + ' · ' +
+                  t('statsLatency') + ' ' + fmtMs(v.avgLatencyMs) + ' · ' +
+                  t('statsSaved') + ' ' + v.savedChars + t('statsSavedUnit')))
+                : h('div', { style: mutedText }, t('statsNoVariants')),
+            ),
+            h('div', {
+              style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '16px', flexWrap: 'wrap', borderTop: '0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,.25))', marginTop: '12px', padding: '10px 0 12px' },
+            },
+              h('span', { style: { ...mutedText, fontSize: '11px', lineHeight: '16px', flex: '1 1 240px', minWidth: 0 } }, t('statsCostHint')),
+              h('button', {
+                type: 'button', className: 'dsh-ca-stats-reset', title: t('statsResetTitle'),
+                onClick: () => { void requestStatsReset() },
+                style: { flex: 'none', padding: '4px 10px', border: '0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,.32))', borderRadius: '8px', background: 'transparent', color: 'var(--dsw-alias-label-secondary, inherit)', font: 'inherit', fontSize: '12px', lineHeight: '18px', cursor: 'pointer' },
+              }, t('statsReset')),
+            ),
+          )
+        }
+        const statsSection = h('section', { className: 'dsh-ca-group dsh-ca-stats-group', style: SETTINGS_STYLE.group },
+          h('h3', { className: 'dsh-ca-group-title', style: SETTINGS_STYLE.groupTitle }, t('statsTitle')),
+          h('div', { className: 'dsh-ca-card dsh-ca-stats-card', style: SETTINGS_STYLE.card }, statsContent),
+          h('p', { className: 'dsh-ca-note', style: SETTINGS_STYLE.note }, statsErrorText && today ? t('statsError') + statsErrorText : t('statsHint')),
+        )
         return h('div', { className: 'dsh-ca-page', style: SETTINGS_STYLE.page },
           h('style', { key: 'css' }, CSS),
           h('h2', { className: 'dsh-ca-title', style: SETTINGS_STYLE.title }, t('settingsTitle')),
@@ -554,6 +743,7 @@ window.__ModuleLoader__.load({
               row(t('settingsMemoryLabel'), t('settingsMemoryDesc'), switchButton(current.memory === true, t('settingsMemoryLabel'), () => setPref('memory', prefs.memory !== true)), false),
             ),
           ),
+          statsSection,
           h('p', { className: 'dsh-ca-note', style: SETTINGS_STYLE.note }, t('settingsNote')),
         )
       }

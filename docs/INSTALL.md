@@ -15,9 +15,9 @@
 ## 1. 前提与环境
 
 - 目标：**Windows 版 DSH Desktop**（2026-12 构建，Web UI 上开发验证）。profile 目录通常是 `%USERPROFILE%\.dsh\profiles\desktop`。
-- 插件包名：`@local/dsh-codex-like-composer-autocomplete`，版本 `0.7.0`。
+- 插件包名：`@local/dsh-codex-like-composer-autocomplete`，版本 `0.8.0`。
 - **零第三方依赖**：Host 只用 Node 内置模块，Client 只从浏览器模块表取 `react`。不需要 `npm install`，不需要构建步骤，不要修改 DSH 安装目录本身。
-- 仓库是**公开仓库**：可以直接读取仓库地址 `github.com/xKahnx/dsh-codex-like-composer-autocomplete`，也可以使用 `Releases` 里的附件 `dsh-codex-like-composer-autocomplete-0.7.0.zip` 离线安装。
+- 仓库是**公开仓库**：可以直接读取仓库地址 `github.com/xKahnx/dsh-codex-like-composer-autocomplete`，也可以使用 `Releases` 里的附件 `dsh-codex-like-composer-autocomplete-0.8.0.zip` 离线安装。
 - 运行测试需要 Node.js 18+（可选）。
 
 ## 2. 安装步骤
@@ -50,8 +50,8 @@
 6. **如果用户以前装过旧名字**（`@local/dsh-composer-autocomplete`、`@local/codex-like-composer-autocomplete` 或旧目录联接），请先让用户确认，再把旧条目从 `dependencies`、`dsh.profile.bundles` 和 `node_modules\@local\` 中清理掉，避免重复或加载到旧代码。本地存储键没有改，所以用户的开关偏好会保留。
 
 7. **验证**：
-   - 左侧「插件」里出现 **像 Codex 那样的输入框自动补全**（English：Codex Like Composer Autocomplete），版本 `0.7.0`，状态运行中；
-   - 插件详情页的简短说明下方、包含的组件上方，直接有 **启用自动补全 / 按 Esc 忽略建议 / 打开会话时自动补全** 三个开关；
+   - 左侧「插件」里出现 **像 Codex 那样的输入框自动补全**（English：Codex Like Composer Autocomplete），版本 `0.8.0`，状态运行中；
+   - 插件详情页的简短说明下方、包含的组件上方，直接有 **启用自动补全 / 按 Esc 忽略建议 / 打开会话时自动补全 / 长期记忆（压缩早期对话）** 四个开关、`1–5 轮` 上下文选择器，以及下方「预测质量（今日）」统计面板；
    - 输入框左侧工具行有 ✨ 按钮。
    - 可选自检：在插件目录运行 `node test/host.test.mjs` 与 `node test/client-smoke.test.mjs`。
 
@@ -73,9 +73,9 @@
 
 - **开销**：总开关打开后，每完成一轮助手回复产生一次额外模型调用；「打开会话时自动补全」也开着时，每个会话在每次 DSH 启动后的首次打开再产生一次。金额取决于选中的模型（默认 `auto` 跟随当前会话模型）、上下文轮数（默认 1 轮，最多 5 轮；最近对话输入仍受 `maxInputChars` 默认 3600 字封顶）以及长期记忆（默认关；开启后最多再增加 `memoryChars` 默认 1600 字）。通常很少，但会累计；想省可以把轮数保持 1–2、保持长期记忆关闭、固定一个便宜的小模型。
 - **自动选择模型**：默认 `provider: auto`、`model: auto`，**不需要登录 DeepSeek 账号**——只要 DSH 能正常聊天，插件就用当前会话在用的模型（从会话的 `model/selection` / 请求头得知，重启后从日志恢复）；没有记录时，从 DSH 模型目录里挑轻量的文本模型。若用户固定了 `provider/model` 但调不通，会自动回退到当前会话模型和目录里的其他候选，最多试 4 个。
-- **失败提示**：全部候选都失败时，空输入框会显示 `⚠ 自动补全暂不可用：<原因>`，工具栏 ✨ 上有一个红点；按 `Esc` 可收起提示。详细信息在 `GET /composer-autocomplete/status`（看 `resolved`、`sessionModel`、`error`）和 DSH 日志里。
-- **拒绝填入与来源标签**：提示词允许模型判断不值得填入时只输出 `NO_PREDICTION`，插件识别后静默留空（不显示、不报错、不重试）；用户按 `Tab` 采纳时 Client 会通知 Host，之后的用户消息会被标成「手打 / 采纳未改 / 采纳后修改 / 来源未知」，提示词优先用手打文字学习用户习惯，避免自我模仿与格式传染。详见 README 的「拒绝填入、来源标签与抗自我模仿」。
-- **隐私**：只有最近 N 轮（N 为用户所选的上下文轮数，默认 1、最多 5）真人提问与助手回复的纯文本，外加用户选择开启长期记忆时的压缩旧对话（用户原话 + 助手摘要，最多 `memoryChars` 字符）会发给最终选中的模型；不读取 reasoning、工具参数、图片或其他会话，也不会写入会话日志。API key 只存在用户自己的 DSH 模型配置里，插件不接触。
+- **失败提示与四态**：每次结束的预测尝试分为 `PREDICTED / ABSTAIN / TIMEOUT / ERROR`。全部候选失败（`ERROR`）或超时（`TIMEOUT`）时，空输入框会显示 `⚠ 自动补全暂不可用：<原因>`，工具栏 ✨ 上有一个红点，按 `Esc` 可收起；`ABSTAIN` 是模型主动放弃，静默留空、不报错。详细信息在 `GET /composer-autocomplete/status`（每个会话的 `outcome`、`latencyMs`、`resolved`、`sessionModel`、`error`）和 DSH 日志里。
+- **拒绝填入、来源权重与统计**：提示词允许模型判断不值得填入时只输出 `NO_PREDICTION`，插件识别后静默留空（不显示、不报错、不重试）；用户按 `Tab` 采纳并发送后，Host 做字符级比对，消息来源标成「手打 / 采纳未改 / 采纳后修改 / 来源未知」，修改过的保留片段用 `⟦…⟧` 标出；V2.2 提示词的初始风格权重为手打/改写 100%、保留的预测原文 30%、整条原样采纳 20%、未采纳预测 0%（只影响风格模仿，事实语义不降权）。下方统计面板按天与「轮数 · 长期记忆 · 提示词版本」分桶显示预测次数、四态、三种采纳率、延迟、节省字符、tokens 与成本估算（需在配置里填每百万 token 单价）。详见 README。
+- **隐私**：只有最近 N 轮（N 为用户所选的上下文轮数，默认 1、最多 5）真人提问与助手回复的纯文本，外加用户选择开启长期记忆时的压缩旧对话（用户原话 + 助手摘要，最多 `memoryChars` 字符）会发给最终选中的模型；不读取 reasoning、工具参数、图片或其他会话，也不会写入会话日志。统计默认写在本机 `~/.dsh/composer-autocomplete-stats.json`，只含数字计数与耗时/token 汇总，不含提示词、建议原文、消息文本或 sessionId，可在界面点「清空统计」。API key 只存在用户自己的 DSH 模型配置里，插件不接触。
 
 ## 4. 非 deepseek-account 用户：怎么改 provider / model
 
@@ -108,13 +108,14 @@
    - 或打开 `GET /composer-autocomplete/status`：`sessions[].error` 是错误原因，`resolved` 是实际成功的模型及来源（`config` / `session` / `catalog`），`sessionModel` 是当前会话记录的模型；
    - 常见错误码：`NO_ADAPTER`（没有这个 provider 路由 / provider id 写错）、`MISSING_CREDENTIAL` / `AUTH`（没登录、key 无效或过期）、`ACCOUNT_QUOTA` / `RATE_LIMIT`（额度不足或限流）、`NO_MODEL`（没找到可用模型）。`EMPTY` 不是错误，是模型认为没有值得预测的下一句。
    - 对于第三方/本地模型：确保用户 DSH 本身能正常对话调用它；有些推理模型会先消耗很多 token 思考，如果总是没有文字建议，把 `maxOutputTokens` 调到 `1024` 左右再重启。
+   - 想看预测质量：打开设置页或插件详情页下方的「预测质量（今日）」；接口 `GET /composer-autocomplete/stats`。要显示每千次预测成本，在 `cordis.patch.yml` 填 `priceInputPerM` / `priceOutputPerM` / `priceCacheReadPerM`（每百万 token 单价）。更严格的长期记忆验证方法见 [EXPERIMENT.md](./EXPERIMENT.md)。
 
 ## 5. 常见问题
 
 | 现象 | 处理 |
 |---|---|
 | 插件列表里看不到 / 还在显示旧名字 | 确认 profile 的 `dependencies`、`dsh.profile.bundles` 与 Junction 都指向新包名和新目录，然后**完全退出并重开** DSH |
-| 三个开关在设置里但没在插件详情页 | 旧版 Client bundle 或旧版 DSH：重启/刷新，确认运行的是 0.7.0；插件详情页应注册 `plugins.bundle.config` |
+| 四个开关在设置里但没在插件详情页 | 旧版 Client bundle 或旧版 DSH：重启/刷新，确认运行的是 0.8.0；插件详情页应注册 `plugins.bundle.config` |
 | 开关打开但一直不出灰字 | 输入框必须是空草稿；助手上一轮要正常完成；看输入框是否有 `⚠` 提示，或查 `/composer-autocomplete/status` 的 `error`。默认 `auto` 会用当前会话模型；若手动固定了 `provider` / `model`，按第 4 节核对 id 并重启 |
 | 空输入框出现 `⚠ 自动补全暂不可用：…` / ✨ 有红点 | 所有候选模型都调不通。提示里带错误码和试过的模型；按 `Esc` 可收起。按第 4 节检查 provider/model、登录状态、额度；改完重启 DSH |
 | 出现灰字但不是想要的风格 | 让用户到插件详情页或设置里调整开关即可，无需改代码 |

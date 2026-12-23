@@ -394,6 +394,65 @@ errToggle = render(toggleReg.component, { sessionId: errSid, inputActions: {} })
 errButton = errToggle.tree.children.find((c) => c && c.type === 'button')
 assert.equal(findNodes(errButton, (n) => n.props?.className === 'dsh-ca-toggle-issue').length, 0, 'toolbar warning dot clears after dismissing the error')
 
+// ---- v0.8 prediction quality panel: renders today's metrics, variant buckets and a reset button ----
+{
+  const baseFetch = fetchImpl
+  const sampleToday = {
+    date: '2026-12-23', predictions: 12,
+    outcomes: { PREDICTED: 11, ABSTAIN: 1, TIMEOUT: 0, ERROR: 0 }, modelCalls: 12,
+    abstainRate: 1 / 12, acceptedUnchanged: 2, acceptedEdited: 1, ignored: 1, resolved: 4,
+    unchangedRate: 0.5, editedRate: 0.25, ignoredRate: 0.25, savedChars: 37, avgLatencyMs: 842.4,
+    tokens: { input: 1234, output: 234, callsWithUsage: 12 }, estimatedCost: 0.004, costPer1000: 0.3333,
+  }
+  const sampleStats = {
+    ok: true, currency: '¥', persistent: true, promptVersion: 'V2.2',
+    pricing: { configured: true, inputPerM: 2, outputPerM: 8, cacheReadPerM: 2 },
+    today: sampleToday, totals: sampleToday,
+    variants: [
+      { key: 'turns=1;memory=off;prompt=V2.2', ...sampleToday, predictions: 9 },
+      { key: 'turns=3;memory=on;prompt=V2.2', ...sampleToday, predictions: 3, avgLatencyMs: 900 },
+    ],
+  }
+  let resetRequested = false
+  fetchImpl = async (url, init = {}) => {
+    const u = String(url)
+    if (u === '/composer-autocomplete/stats') {
+      fetchLog.push({ url: u, method: init.method || 'GET', body: init.body })
+      return { ok: true, json: async () => sampleStats }
+    }
+    if (u === '/composer-autocomplete/stats/reset') {
+      fetchLog.push({ url: u, method: init.method || 'GET', body: init.body })
+      resetRequested = true
+      return { ok: true, json: async () => ({ ok: true }) }
+    }
+    return baseFetch(url, init)
+  }
+  let view = render(settingsReg.component, {})
+  assert.equal(view.effects.length, 1, 'settings page mounts one stats refresh effect')
+  for (const eff of view.effects) { const d = eff.fn(); if (typeof d === 'function') effectCleanups.push(d) }
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.ok(fetchLog.some((f) => f.url === '/composer-autocomplete/stats'), 'settings page reads /stats')
+  view = render(settingsReg.component, {})
+  const text = flatText(view.tree)
+  assert.ok(text.includes(':statsTitle'), 'stats panel title')
+  assert.ok(text.includes(':statsPredictions') && text.includes('12'), 'today prediction count')
+  assert.ok(text.includes('50.0%'), 'unchanged rate formatted as percent')
+  assert.ok(text.includes('25.0%'), 'edited and ignored rates formatted as percent')
+  assert.ok(text.includes('842 ms'), 'average latency rounded to ms')
+  assert.ok(text.includes('37') && text.includes(':statsSavedUnit'), 'saved typed characters')
+  assert.ok(text.includes('¥0.3333'), 'cost per 1,000 predictions with configured currency')
+  assert.ok(text.includes(':statsOutcomeAbstain') && text.includes(':statsTokensIn'), 'outcome breakdown and token counters')
+  assert.ok(text.includes(':variantTurns') && text.includes(':memoryOff') && text.includes(':memoryOn') && text.includes('V2.2'), 'variant buckets show rounds, memory flag and prompt version')
+  assert.equal(findSwitches(view.tree).length, 4, 'stats panel adds no extra switches')
+  const resetBtn = findNodes(view.tree, (n) => n.type === 'button' && n.props?.className === 'dsh-ca-stats-reset')[0]
+  assert.ok(resetBtn, 'reset stats button present')
+  resetBtn.props.onClick()
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  assert.equal(resetRequested, true, 'clicking reset posts to the host')
+  assert.ok(fetchLog.some((f) => f.url === '/composer-autocomplete/stats/reset' && f.method === 'POST' && JSON.parse(f.body).action === 'reset'), 'reset request carries action=reset')
+  fetchImpl = baseFetch
+}
+
 // cleanup timers/listeners
 for (const d of [...effectCleanups, ...cleanups]) { try { d() } catch { /* ignore */ } }
 console.log('client smoke tests passed ✔')

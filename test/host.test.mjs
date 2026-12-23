@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { Readable } from 'node:stream'
-import { apply, clampContextTurns, cleanSuggestion, parsePrediction, pickLastExchange, pickRecentExchanges, pickSessionModel } from '../index.js'
+import { apply as applyHost, analyzeProvenance, clampContextTurns, cleanSuggestion, parsePrediction, pickLastExchange, pickRecentExchanges, pickSessionModel, PROMPT_VERSION } from '../index.js'
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+// Keep the test suite from touching ~/.dsh: statistics stay in memory unless a
+// test explicitly opts into a temporary file (see the stats persistence test).
+const apply = (ctx, cfg = {}) => applyHost(ctx, { statsFile: false, ...cfg })
 
 /** Build a small event log for history tests. */
 function makeEvents(exchanges) {
@@ -27,7 +33,7 @@ function makeEvents(exchanges) {
   return events
 }
 
-function makeCtx({ replies = [], delayMs = 0, history = null, historyDelayMs = 0, live = null, providers = null, models = null, prepareFail = null, streamFail = null } = {}) {
+function makeCtx({ replies = [], delayMs = 0, history = null, historyDelayMs = 0, live = null, providers = null, models = null, prepareFail = null, streamFail = null, usage = { inputTokens: 120, outputTokens: 20 } } = {}) {
   const routes = new Map()
   const handlers = new Map()
   const calls = []
@@ -68,6 +74,7 @@ function makeCtx({ replies = [], delayMs = 0, history = null, historyDelayMs = 0
             const mid = Math.max(1, Math.floor(reply.length / 2))
             yield { type: 'text-delta', index: 0, text: reply.slice(0, mid) }
             yield { type: 'text-delta', index: 0, text: reply.slice(mid) }
+            if (usage) yield { type: 'usage', usage: { ...usage } }
             yield { type: 'finish', reason: { kind: 'stop' } }
           },
         }
@@ -966,7 +973,7 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
   assert.equal(r.json.ok, true)
   await sendTurn('原预测：现在改成短一点的风格，加个标题。', '已经改好了。')
   sent = c.calls[2].messages[0].content[0].text
-  assert.ok(sent.includes('用户[采纳后修改]：原预测：现在改成短一点的风格，加个标题。'))
+  assert.ok(sent.includes('用户[采纳后修改]：⟦原预测：现在改⟧成短一点的风格，加个标题。'), 'retained prediction spans are marked, rewritten parts stay unmarked')
   // Only the next real user message is compared with lastAccept; a following
   // manual message is typed again.
   await sendTurn('再来一条手打的。', '好的。')
@@ -1047,6 +1054,261 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
   const tightEntries = sent.split('\n').filter((line) => line.startsWith('- 用户[')).length
   assert.ok(tightEntries > 0 && tightEntries < 19, 'a tighter memoryChars covers fewer earlier rounds')
   disposeC()
+}
+
+// ---------- v0.8 provenance v2: pure character-level analysis and style weights ----------
+{
+  let r = analyzeProvenance('完全自己打的一句话', '')
+  assert.equal(r.kind, 'typed')
+  assert.equal(r.typedChars, 9)
+  assert.equal(r.retainedChars, 0)
+  assert.deepEqual(r.segments, [{ source: 'typed', text: '完全自己打的一句话' }])
+
+  r = analyzeProvenance('把刚才的结果整理成表格。', '把刚才的结果整理成表格。')
+  assert.equal(r.kind, 'accepted')
+  assert.equal(r.retainedChars, 12)
+  assert.equal(r.typedChars, 0)
+  assert.deepEqual(r.segments, [{ source: 'predicted', text: '把刚才的结果整理成表格。' }])
+
+  const prediction = '好提议，不过我想稍作修改，连括号里的事实核查也交给她，我只负责按Tab。www'
+  r = analyzeProvenance(prediction + '（我没说）', prediction)
+  assert.equal(r.kind, 'edited')
+  assert.equal(r.retainedChars, Array.from(prediction).length, 'the kept prediction is measured in characters')
+  assert.equal(r.typedChars, 5, 'the added parenthetical is user-authored')
+  assert.deepEqual(r.segments, [
+    { source: 'predicted', text: prediction },
+    { source: 'typed', text: '（我没说）' },
+  ])
+
+  r = analyzeProvenance('原预测：现在改成短一点的风格，加个标题。', '原预测：现在开始改风格')
+  assert.equal(r.kind, 'edited')
+  assert.equal(r.retainedChars + r.typedChars, Array.from('原预测：现在改成短一点的风格，加个标题。').length)
+  assert.ok(r.retainedChars > 0 && r.typedChars > 0)
+  assert.ok(r.segments.some((s) => s.source === 'predicted') && r.segments.some((s) => s.source === 'typed'))
+
+  r = analyzeProvenance('完全重打', '原来的预测')
+  assert.equal(r.kind, 'edited')
+  assert.equal(r.retainedChars, 0, 'incidental short matches are not credited as retained prediction')
+  assert.deepEqual(r.segments, [{ source: 'typed', text: '完全重打' }])
+
+  // Tiny accidental overlap ("好的") is below the retained-run threshold.
+  r = analyzeProvenance('好的，我再想想。', '好的')
+  assert.equal(r.kind, 'edited')
+  assert.equal(r.retainedChars, 0)
+}
+
+// ---------- v0.8 four outcome states + quality statistics (rates, latency, saved chars, tokens, cost, variants) ----------
+{
+  assert.equal(PROMPT_VERSION, 'V2.2')
+  const c = makeCtx({ replies: ['先做备份，再改配置。', 'NO_PREDICTION', '第三个建议', '把风格改短一点。', '最后一轮预测'] })
+  const disposeC = apply(c.ctx, { provider: 'p', model: 'm', timeoutMs: 2000, priceInputPerM: 2, priceOutputPerM: 8, priceCacheReadPerM: 1, currency: '¥' })
+  const callC = makeCaller(c.routes)
+  await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true, contextTurns: 1, memory: false } })
+  await callC('/composer-autocomplete/suggestion', { query: { sessionId: 'stats', onOpen: '1', turns: '1', memory: '0' } })
+  await sleep(5)
+  const s = { id: 'stats' }
+  const emit = (event) => c.handlers.get('session/event')(s, event)
+  const send = async (user, assistant) => {
+    emit({ type: 'turn/start', data: { turn: 1 } })
+    emit({ type: 'user/message', data: { content: [{ type: 'text', text: user }], source: { kind: 'user' } } })
+    emit({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: assistant }] } } })
+    emit({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+    return waitSettled(callC, 'stats', { turns: '1', memory: '0' })
+  }
+  const getStats = async () => (await callC('/composer-autocomplete/stats')).json
+  const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} ≈ ${b}`)
+
+  let settled = await send('第一问', '答一')
+  assert.equal(settled.status, 'ready')
+  assert.equal(settled.outcome, 'PREDICTED')
+  assert.equal(settled.suggestion.text, '先做备份，再改配置。')
+  assert.ok(c.calls[0].system.includes('权重 100%') && c.calls[0].system.includes('权重 30%') && c.calls[0].system.includes('权重 20%'), 'system prompt carries the experimental style weights')
+  let status = await callC('/composer-autocomplete/status')
+  assert.equal(status.json.promptVersion, 'V2.2')
+  let session = status.json.sessions.find((x) => x.sessionId === 'stats')
+  assert.equal(session.outcome, 'PREDICTED')
+  assert.equal(typeof session.latencyMs, 'number')
+  let stats = await getStats()
+  assert.equal(stats.today.predictions, 1)
+  assert.equal(stats.today.outcomes.PREDICTED, 1)
+  assert.equal(stats.today.modelCalls, 1)
+  assert.equal(stats.today.tokens.input, 120)
+  assert.equal(stats.today.tokens.output, 20)
+  assert.equal(stats.today.tokens.callsWithUsage, 1)
+  assert.equal(stats.pricing.configured, true)
+  assert.equal(stats.today.estimatedCost, 0.0004, '(120*2 + 20*8) / 1e6')
+  assert.equal(stats.today.costPer1000, 0.4)
+  assert.equal(typeof stats.today.avgLatencyMs, 'number')
+  const variantKey = 'turns=1;memory=off;prompt=' + PROMPT_VERSION
+  assert.ok(stats.variants.some((v) => v.key === variantKey && v.predictions === 1), 'stats are bucketed by experimental condition')
+
+  // 1) accepted unchanged
+  const sug1 = settled.suggestion
+  let r = await callC('/composer-autocomplete/provenance', { method: 'POST', body: { sessionId: 'stats', kind: 'accept', suggestionId: sug1.id, text: sug1.text } })
+  assert.equal(r.json.ok, true)
+  settled = await send(sug1.text, '已备份。')
+  assert.equal(settled.status, 'idle')
+  assert.equal(settled.outcome, 'ABSTAIN', 'NO_PREDICTION is the ABSTAIN state, distinct from idle-without-attempt')
+  assert.equal(settled.abstained, true)
+  stats = await getStats()
+  assert.equal(stats.today.acceptedUnchanged, 1)
+  assert.equal(stats.today.savedChars, Array.from(sug1.text).length)
+  assert.equal(stats.today.outcomes.ABSTAIN, 1)
+  close(stats.today.abstainRate, 0.5)
+  close(stats.today.unchangedRate, 1)
+  assert.equal(stats.today.timeoutRate, 0)
+  assert.equal(stats.today.errorRate, 0)
+
+  // 2) a manual message when no suggestion is pending is typed, not ignored
+  settled = await send('手打的第三问', '答三')
+  assert.equal(settled.status, 'ready')
+  assert.equal(settled.suggestion.text, '第三个建议')
+  stats = await getStats()
+  assert.equal(stats.today.ignored, 0)
+
+  // 3) dismissed suggestion counts as fully ignored
+  r = await callC('/composer-autocomplete/dismiss', { method: 'POST', body: { sessionId: 'stats', id: settled.suggestion.id } })
+  assert.equal(r.json.ok, true)
+  stats = await getStats()
+  assert.equal(stats.today.ignored, 1)
+  assert.equal(stats.today.resolved, 2)
+  close(stats.today.ignoredRate, 0.5)
+
+  // 4) accepted then edited: retained chars count as saved, rewritten chars do not
+  settled = await send('继续', '答四')
+  assert.equal(settled.status, 'ready')
+  assert.equal(settled.suggestion.text, '把风格改短一点。')
+  const sug4 = settled.suggestion
+  await callC('/composer-autocomplete/provenance', { method: 'POST', body: { sessionId: 'stats', kind: 'accept', suggestionId: sug4.id, text: sug4.text } })
+  const editedFinal = '把风格改短一点，再加个标题。'
+  settled = await send(editedFinal, '好。')
+  assert.equal(settled.status, 'ready')
+  const edited = analyzeProvenance(editedFinal, sug4.text)
+  assert.equal(edited.kind, 'edited')
+  assert.equal(edited.retainedChars, 7)
+  assert.equal(edited.typedChars, 7)
+  stats = await getStats()
+  assert.equal(stats.today.acceptedEdited, 1)
+  assert.equal(stats.today.resolved, 3)
+  close(stats.today.editedRate, 1 / 3)
+  close(stats.today.ignoredRate, 1 / 3)
+  assert.equal(stats.today.savedChars, Array.from(sug1.text).length + 7)
+  assert.ok(stats.today.tokens.input >= 120 * 5 && stats.today.tokens.callsWithUsage >= 5)
+  assert.equal(stats.today.estimatedCost, 0.002, 'five usage-bearing predictions × 0.0004 each')
+
+  // 5) switching context rounds creates a separately comparable variant bucket
+  await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, contextTurns: 3 } })
+  settled = await waitSettled(callC, 'stats', { turns: '3', memory: '0' })
+  assert.equal(settled.status, 'ready')
+  stats = await getStats()
+  assert.ok(stats.variants.some((v) => v.key === 'turns=3;memory=off;prompt=' + PROMPT_VERSION && v.predictions === 1))
+  assert.equal(stats.totals.predictions, 6)
+
+  // 6) reset requires an explicit action and clears totals/today/variants
+  r = await callC('/composer-autocomplete/stats/reset', { method: 'POST', body: { action: 'nope' } })
+  assert.equal(r.code, 400)
+  r = await callC('/composer-autocomplete/stats/reset', { method: 'POST', body: { action: 'reset' } })
+  assert.equal(r.json.ok, true)
+  assert.equal(r.json.totals.predictions, 0)
+  assert.equal(r.json.today.predictions, 0)
+  assert.equal(r.json.variants.length, 0)
+  disposeC()
+}
+
+// ---------- v0.8 TIMEOUT and ERROR are distinct developer-visible outcomes ----------
+{
+  // timeout
+  const c = makeCtx({ replies: [], delayMs: 300, usage: null })
+  const disposeC = apply(c.ctx, { provider: 'p', model: 'm', timeoutMs: 100 })
+  const callC = makeCaller(c.routes)
+  await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true } })
+  await callC('/composer-autocomplete/suggestion', { query: { sessionId: 'to', onOpen: '1' } })
+  await sleep(5)
+  const s = { id: 'to' }
+  const emit = (event) => c.handlers.get('session/event')(s, event)
+  emit({ type: 'turn/start', data: { turn: 1 } })
+  emit({ type: 'user/message', data: { content: [{ type: 'text', text: '问' }], source: { kind: 'user' } } })
+  emit({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '答' }] } } })
+  emit({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  let settled = await waitSettled(callC, 'to')
+  assert.equal(settled.status, 'error')
+  assert.equal(settled.outcome, 'TIMEOUT')
+  assert.ok(/timed out/i.test(settled.error))
+  let status = await callC('/composer-autocomplete/status')
+  assert.equal(status.json.sessions.find((x) => x.sessionId === 'to').outcome, 'TIMEOUT')
+  let stats = (await callC('/composer-autocomplete/stats')).json
+  assert.equal(stats.today.outcomes.TIMEOUT, 1)
+  assert.equal(stats.today.timeoutRate, 1)
+  assert.equal(stats.today.modelCalls, 1)
+  assert.equal(stats.today.tokens.callsWithUsage, 0)
+  disposeC()
+
+  // error (provider call fails)
+  const c2 = makeCtx({ streamFail: { p: { code: 'MISSING_CREDENTIAL', message: 'no key configured' } } })
+  const disposeC2 = apply(c2.ctx, { provider: 'p', model: 'm', timeoutMs: 2000 })
+  const callC2 = makeCaller(c2.routes)
+  await callC2('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true } })
+  await sleep(5)
+  const s2 = { id: 'err' }
+  const emit2 = (event) => c2.handlers.get('session/event')(s2, event)
+  emit2({ type: 'turn/start', data: { turn: 1 } })
+  emit2({ type: 'user/message', data: { content: [{ type: 'text', text: '问' }], source: { kind: 'user' } } })
+  emit2({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '答' }] } } })
+  emit2({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  settled = await waitSettled(callC2, 'err')
+  assert.equal(settled.status, 'error')
+  assert.equal(settled.outcome, 'ERROR')
+  assert.ok(/no key configured/.test(settled.error))
+  status = await callC2('/composer-autocomplete/status')
+  assert.equal(status.json.sessions.find((x) => x.sessionId === 'err').outcome, 'ERROR')
+  stats = (await callC2('/composer-autocomplete/stats')).json
+  assert.equal(stats.today.outcomes.ERROR, 1)
+  assert.equal(stats.today.errorRate, 1)
+  disposeC2()
+}
+
+// ---------- v0.8 statistics persist numeric counters only, survive restart, and can be reset ----------
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-ca-stats-'))
+  const file = path.join(dir, 'stats.json')
+  try {
+    const c1 = makeCtx({ replies: ['这是一条不应该进入统计文件的建议原文'] })
+    const dispose1 = applyHost(c1.ctx, { statsFile: file, provider: 'p', model: 'm', timeoutMs: 2000 })
+    const call1 = makeCaller(c1.routes)
+    await call1('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true } })
+    await call1('/composer-autocomplete/suggestion', { query: { sessionId: 'per', onOpen: '1', turns: '1', memory: '0' } })
+    await sleep(5)
+    const settled = await turn(call1, c1.handlers, 'per', '这条用户提问也不应该进入统计文件', '助手回答')
+    assert.equal(settled.status, 'ready')
+    let stats = (await call1('/composer-autocomplete/stats')).json
+    assert.equal(stats.persistent, true)
+    assert.equal(stats.totals.predictions, 1)
+    dispose1()
+
+    const raw = fs.readFileSync(file, 'utf8')
+    assert.ok(!raw.includes('建议原文') && !raw.includes('用户提问') && !raw.includes('助手回答'), 'stats persist only counters, never prompts/suggestions/messages')
+    const saved = JSON.parse(raw)
+    assert.equal(saved.totals.predictions, 1)
+    assert.equal(saved.totals.outcomes.PREDICTED, 1)
+    assert.equal(saved.variants['turns=1;memory=off;prompt=V2.2'].predictions, 1)
+
+    // A fresh Host instance reloads the counters from disk.
+    const c2 = makeCtx()
+    const dispose2 = applyHost(c2.ctx, { statsFile: file, provider: 'p', model: 'm', timeoutMs: 2000 })
+    const call2 = makeCaller(c2.routes)
+    stats = (await call2('/composer-autocomplete/stats')).json
+    assert.equal(stats.totals.predictions, 1)
+    assert.equal(stats.totals.outcomes.PREDICTED, 1)
+    assert.equal(stats.variants.find((v) => v.key === 'turns=1;memory=off;prompt=V2.2').predictions, 1)
+
+    const reset = await call2('/composer-autocomplete/stats/reset', { method: 'POST', body: { action: 'reset' } })
+    assert.equal(reset.json.totals.predictions, 0)
+    assert.equal(reset.json.variants.length, 0)
+    dispose2()
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).totals.predictions, 0, 'reset is flushed to disk')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 }
 
 console.log('host tests passed ✔')

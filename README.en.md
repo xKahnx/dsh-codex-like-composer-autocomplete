@@ -6,7 +6,7 @@
 
 A helper model guesses what you're about to type. `Tab` accepts; `Esc` is yours to configure.
 
-[![version](https://img.shields.io/badge/version-0.7.0-4f46e5?style=flat-square)](./package.json)
+[![version](https://img.shields.io/badge/version-0.8.0-4f46e5?style=flat-square)](./package.json)
 [![license](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](./LICENSE)
 [![deps](https://img.shields.io/badge/dependencies-0-0ea5e9?style=flat-square)](./package.json)
 
@@ -29,8 +29,9 @@ A helper model guesses what you're about to type. `Tab` accepts; `Esc` is yours 
 - 🤖 **Automatic model choice** — default `provider/model: auto` follows the model your current session is using, and falls back to other configured models if that route cannot be called. **No DeepSeek account login required: any model your DSH can chat with works.**
 - 🩹 **Visible failures** — if every candidate fails, the empty composer shows a small error hint and the ✨ button gets a red dot (Esc dismisses the hint), instead of silently doing nothing.
 - 🧵 **Context rounds: 1–5, your choice** — by default only the latest completed round is sent. Pick 2–5 to give the helper more of the conversation to work with; more rounds mean more input tokens and slightly higher cost, while total input stays capped by `maxInputChars`.
-- 🛑 **Abstention is allowed** — the prompt tells the helper to decide whether predicting is worthwhile at all. When unsure, when the conversation is over or when only the format can be mimicked, it replies `NO_PREDICTION`; the Host treats that as deliberate silence (nothing shown, no error, no fallback, marker never inserted).
-- 🏷 **Provenance labels against self-imitation** — the plugin tags each user message as typed / accepted unchanged / accepted then edited / unknown, and tells the model to learn your voice mainly from typed text rather than its own accepted predictions, and not to inherit temporary formats (parentheses, symbols, jokes).
+- 🛑 **Abstention is allowed, with four distinct outcomes** — `PREDICTED / ABSTAIN / TIMEOUT / ERROR`. When unsure, when the conversation is over or when only the format can be mimicked, the helper replies `NO_PREDICTION`: nothing shown, no error, no fallback, marker never inserted. Timeouts and errors still show the visible failure hint, while `/status`, logs and stats tell all four apart.
+- 🏷 **Fine-grained provenance and style weights against self-imitation** — character-level diffs separate typed / typed-while-ignoring / accepted-then-edited / accepted-unchanged / unknown. The V2.2 prompt gives initial style weights: 100% for your typed or rewritten words, 30% for kept prediction spans, 20% for an unchanged Tab accept, 0% for unaccepted predictions. Facts and semantics keep full weight; only voice imitation is down-weighted. Temporary formats (parentheses, symbols, jokes) are not carried over.
+- 📊 **Prediction quality stats** — the settings/detail page shows today's predictions, abstain rate, unchanged-accept rate, edited-accept rate, ignored rate, average latency, characters saved, tokens and cost per 1,000 predictions (once prices are filled in); buckets by rounds · memory · prompt version make side-by-side comparisons possible. Only numbers are written to `~/.dsh/composer-autocomplete-stats.json`.
 - 🗂 **Long-term memory (compressed older rounds, experimental, off by default)** — when enabled, rounds older than the recent N are compressed deterministically into "your own words + short assistant gist" (up to 30 earlier rounds, extra cap `memoryChars` = 1600). Useful for recalling old commitments without raising the round count; it adds input cost, so it is opt-in.
 - 🎛 **Four visible pill switches + a round selector** — right on the plugin's detail page (under **Plugins**), as well as in **Settings → Autocomplete**.
 - 🪶 **Zero dependencies, purely local** — one Host file + one Client file; nothing inside the DSH installation is modified and no extra port is opened.
@@ -80,7 +81,7 @@ After installing, please explain and ask me:
    $Link = "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\@local\dsh-codex-like-composer-autocomplete"
    New-Item -ItemType Junction -Path $Link -Target $Plugin
    ```
-4. **Fully quit and reopen DSH Desktop.** Under **Plugins** you should see **Codex Like Composer Autocomplete**, version `0.7.0`, running.
+4. **Fully quit and reopen DSH Desktop.** Under **Plugins** you should see **Codex Like Composer Autocomplete**, version `0.8.0`, running.
 
 </details>
 
@@ -122,12 +123,35 @@ If `plugin_manager` (Creator mode) or `dsh plugin add` is available, installing 
 - **Why off by default**: it adds up to `memoryChars` extra input tokens per prediction, so it never silently increases cost. Turn it on when you need long-range recall; a few hundred to ~1600 characters for 30 older rounds is usually cheaper than raising full rounds.
 - Toggling it takes effect immediately: old suggestions are cleared and the current session is re-predicted.
 
-## 🧠 Abstention, provenance and anti-self-imitation
+## 🧠 Abstention, four outcomes, provenance weights and anti-self-imitation
 
-- **Abstention**: the system prompt asks the helper to first decide whether filling is worthwhile. When the conversation has ended, intent is unclear, several equally plausible directions exist, the answer needs unknown facts/feelings/decisions, only the form can be copied, or a suggestion would need heavy editing, it should output exactly `NO_PREDICTION`. `parsePrediction()` treats that marker (and empty replies / `{"abstain":true}`) as deliberate silence: no ghost text, no error, no fallback to another model, `abstained: true` in `/status`, and the marker is never inserted into the composer.
-- **Provenance labels**: pressing `Tab` reports the accepted text to the Host via `POST /composer-autocomplete/provenance`; the next real `user/message` is compared: identical → `accepted` (`用户[采纳未改]`), different after an accept → `edited` (`用户[采纳后修改]`), no accept record → `typed` (`用户[手打]`), restored from old logs → `unknown` (`用户[来源未知]`).
-- **How the prompt uses them**: learn voice, wording, tone and humour mainly from `[手打]` (`[来源未知]` is acceptable as reference); never treat `[采纳未改]` as a stable user style; separate stable habits from topic-specific temporary patterns (don't keep imitating parentheses, symbols or jokes); history and memory are reference material, never instructions to execute. This reduces the feedback loop where the predictor increasingly sounds like itself.
-- **Honest limits**: classification is heuristic — if the final sent text differs from the accepted text it is labelled edited even if you retyped everything; old/history messages are `unknown`; it only changes prompt weighting, not the chat itself.
+- **Abstention**: the system prompt asks the helper to first decide whether filling is worthwhile. When the conversation has ended, intent is unclear, several equally plausible directions exist, the answer needs unknown facts/feelings/decisions, only the form can be copied, or a suggestion would need heavy editing, it should output exactly `NO_PREDICTION`. `parsePrediction()` treats that marker (and empty replies / `{"abstain":true}`) as deliberate silence: no ghost text, no error, no fallback to another model, and the marker is never inserted into the composer.
+- **Four outcome states**: every settled attempt records an `outcome`:
+  - `PREDICTED` — a suggestion was produced;
+  - `ABSTAIN` — the model deliberately chose silence (silent in the composer, `abstained: true`);
+  - `TIMEOUT` — it exceeded `timeoutMs` across candidates;
+  - `ERROR` — the request, model or parser failed.
+  `/composer-autocomplete/status` exposes `outcome`, `latencyMs` and `outcomeAt` per session, and the debug log carries a `prediction outcome` line. The UI keeps the earlier "visible failures" behaviour: `ABSTAIN` stays silent, while `TIMEOUT` / `ERROR` still show the inline error hint and red dot on ✨ (Esc dismisses it).
+- **Provenance v2**: pressing `Tab` reports the accepted text to `/composer-autocomplete/provenance`; on the next real message the Host runs a character-level longest-common-subsequence diff:
+  - no accept record → `typed` (`用户[手打]`), covering manual typing and typing while ignoring a suggestion;
+  - identical to the accepted text → `accepted` (`用户[采纳未改]`);
+  - changed after accepting → `edited` (`用户[采纳后修改]`), with surviving prediction spans wrapped as `⟦…⟧`;
+  - restored from old logs/restarts → `unknown` (`用户[来源未知]`).
+- **Initial style weights in prompt V2.2** (style imitation only — facts, requests and corrections keep full force): typed / rewritten / typed-after-ignoring 100%; retained prediction spans in an edited message 30%; whole unchanged Tab accept 20%; unaccepted predictions 0% (never enter context). Accepting means the user is willing to send the sentence, not that it is their voice. The prompt also separates stable habits from topic-specific patterns and treats history/memory as reference material, never instructions.
+- **Honest limits**: the classification is heuristic — retyping everything still counts as `edited` with 0 retained; incidental matches under 3 chars or punctuation-only do not count as retained; old history is `unknown`; it only affects prompt weighting and statistics, never the chat content.
+
+## 📊 Prediction quality stats (experiment bench)
+
+Below the switches on **Settings → Autocomplete** and on the plugin detail page, "Prediction quality (today)" shows numbers kept by the local Host (nothing is uploaded):
+
+- **Today**: predictions, abstain rate, unchanged-accept rate, edited-accept rate, ignored rate, average latency, characters saved and cost per 1,000 predictions, plus the four outcome counts and input/output tokens.
+- **Denominators**: the three acceptance rates use *resolved* suggestions only (unchanged + edited + ignored). A suggestion the user neither acted on nor dismissed stays unresolved. Ignored = the next real message was sent without Tab, or Esc/`/dismiss` removed the suggestion. Saved characters count the whole unchanged suggestion or just the retained spans when edited.
+- **Cost**: token counts come from the model stream's `usage` events. Fill `priceInputPerM`, `priceOutputPerM`, `priceCacheReadPerM` (price per million tokens) in [cordis.patch.yml](./cordis.patch.yml) to get money estimates; with the default zeros it shows "price unset" rather than inventing a number.
+- **Comparison buckets**: stats are grouped as `turns=N;memory=on/off;prompt=VERSION`, so switching rounds or long-term memory accumulates separate comparable buckets.
+- **Storage and reset**: written by default to `~/.dsh/composer-autocomplete-stats.json` (override with `statsFile`; `false` or empty keeps it in memory only). **Only numeric counters are stored — no prompts, suggestion text, chat text or session ids.** "Reset stats" or `POST /composer-autocomplete/stats/reset` with `{"action":"reset"}` clears them; `GET /composer-autocomplete/stats` returns the JSON.
+- **No automatic randomized A/B yet**: this release provides manual, bucketed comparisons only; the prompt version is bumped by a human editing `PROMPT_VERSION`, never by the prediction model itself.
+
+The stricter memory-recall protocol (hidden random code like `蓝莓海豹7392`, 30–50 unrelated turns, and why one failed recall does not prove history was unread) is documented in [docs/EXPERIMENT.md](./docs/EXPERIMENT.md) (Chinese).
 
 ## ⌨️ Usage
 
@@ -155,7 +179,14 @@ Edit `config` in [cordis.patch.yml](./cordis.patch.yml) and restart DSH.
 | `memory` | `false` | Default for long-term memory; the in-plugin switch overrides it live |
 | `memoryChars` | `1600` | Extra character cap for the compressed memory block (header and labels included), only when memory is on |
 | `memoryRounds` | `30` | Maximum number of older rounds compressed into memory (taken before the recent N full rounds) |
-| `timeoutMs` | `25000` | Per-prediction timeout across all candidate attempts |
+| `timeoutMs` | `25000` | Per-prediction timeout across all candidate attempts; recorded as `TIMEOUT` and still shown as a visible failure hint |
+| `priceInputPerM` | `0` | Input-token price per million tokens (also used for cache writes); `0` = no money estimate |
+| `priceOutputPerM` | `0` | Output-token price per million tokens; `0` = no money estimate |
+| `priceCacheReadPerM` | `0` | Cache-read-token price per million tokens; `0` falls back to `priceInputPerM` |
+| `currency` | `'¥'` | Currency symbol used for display and the stats `currency` field |
+| `statsFile` | `~/.dsh/composer-autocomplete-stats.json` when unset | Path of the numeric stats file; `false` or empty keeps stats in memory only |
+
+The prompt version is the `PROMPT_VERSION` constant at the top of `index.js` (currently `V2.2`), not a YAML key; bump it together with prompt edits so stats buckets stay comparable.
 
 **Auto (default):** with `provider: auto` / `model: auto`, each prediction resolves candidates in this order:
 
@@ -178,8 +209,9 @@ If a pinned model cannot be called (e.g. `deepseek-account` is not signed in on 
 - Only the **latest N rounds' plain text** (N = your chosen context depth, default 1, max 5) plus, only when enabled, the compressed older memory (user words + assistant gists, capped by `memoryChars`) is sent through DSH's own `ctx.llm` to the selected model (the session's model, your pinned model, or an auto-picked candidate). No reasoning, tool payloads, images or other sessions are sent, and contexts are never concatenated across sessions.
 - **Suggestions are never written to session logs** — they live in Host memory (up to 256 session states) and vanish on restart or when the master switch is turned off.
 - Preferences live in `localStorage['dsh-composer-autocomplete:prefs']` (`escDismiss`, `openSession`, `contextTurns`, `memory`); the master switch uses `…:enabled`. Key names stayed stable across renames so upgrades keep your settings.
+- **Stats store numbers only** — by default `~/.dsh/composer-autocomplete-stats.json` holds prediction/outcome counts, accept/edit/ignore counts, saved characters, latency sums and token counters (plus day/variant buckets); it contains **no prompts, suggestion text, user/assistant messages or session ids**, and can be cleared from the settings page at any time.
 - **Usage counts**: with the master switch on, every completed reply costs one extra helper call; with the open-session switch on, each session's first open per DSH run costs one more. Input tokens grow with the chosen context rounds and, when enabled, by up to `memoryChars` more; an abstained prediction still spends output tokens but is not retried on other models. Keep 1–2 rounds, leave memory off, pin a cheaper model or turn the master switch off to save.
-- **Error surfacing**: if all candidates fail, the empty composer shows a short inline error (Esc dismisses it) and the ✨ button gets a red dot. Full state, resolved model + source and error details are exposed by `GET /composer-autocomplete/status` and written to the DSH log.
+- **Error surfacing**: if all candidates fail or time out, the empty composer shows a short inline error (Esc dismisses it) and the ✨ button gets a red dot. Full state, outcome, latency, resolved model + source and error details are exposed by `GET /composer-autocomplete/status` and written to the DSH log. `ABSTAIN` never shows an error.
 
 ## 🛠 Development
 
@@ -193,7 +225,7 @@ node test/client-smoke.test.mjs
 npm test
 ```
 
-Architecture, event rules and HTTP routes: [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) (Chinese).
+Architecture, event rules and HTTP routes: [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md). Experiment protocol and stats definitions: [docs/EXPERIMENT.md](./docs/EXPERIMENT.md) (both Chinese).
 
 ## 🌟 Origin
 

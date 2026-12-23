@@ -18,3 +18,9 @@
         memoryChars: 1600
         memoryRounds: 30
         timeoutMs: 25000
+        # 预测质量统计默认写入 ~/.dsh/composer-autocomplete-stats.json；设 statsFile: false 可只保留在内存。
+        # 成本估算单价（每百万 token）；默认 0 表示不估算金额，只记录实际 token 用量。
+        priceInputPerM: 0
+        priceOutputPerM: 0
+        priceCacheReadPerM: 0
+        currency: '¥'
