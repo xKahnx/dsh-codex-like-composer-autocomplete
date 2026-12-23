@@ -48,6 +48,8 @@ window.__ModuleLoader__.load({
       settingsTurnsLabel: '上下文轮数',
       settingsTurnsDesc: '预测时带上最近几轮完整的「你问 + 助手答」。越多越能结合前文揣测你的想法，但每次发送的输入更长、费用更高；可选 1–5 轮，默认 1 轮，总字数仍受 maxInputChars 限制。',
       turnUnit: '轮',
+      settingsMemoryLabel: '长期记忆（压缩早期对话）',
+      settingsMemoryDesc: '开启：除了最近 N 轮原文，还会把更早的对话压缩成「用户原话 + 助手回复摘要」放在提示词前，最多回看前 30 轮（默认额外最多 1600 字）。能记住更早提过的要求，但会增加输入费用。默认关，想试再开。',
       settingsNote: '设置即时生效，保存在当前浏览器的本地存储里。',
       switchOn: '已开启',
       switchOff: '已关闭',
@@ -71,6 +73,8 @@ window.__ModuleLoader__.load({
       settingsTurnsLabel: 'Context rounds',
       settingsTurnsDesc: 'How many recent completed rounds (your prompt + the assistant reply) are sent when predicting. More rounds give better context but cost more input tokens; choose 1–5, default 1. Total input stays capped by maxInputChars.',
       turnUnit: '',
+      settingsMemoryLabel: 'Long-term memory (compressed)',
+      settingsMemoryDesc: 'On: besides the recent N full rounds, older conversations are compressed into "your own words + a short assistant gist" and placed before them — looking back up to 30 earlier rounds, with an extra cap of memoryChars (default 1600). Recalls earlier requirements but adds input cost. Off by default.',
       settingsNote: 'Changes apply immediately and are stored in this browser’s local storage.',
       switchOn: 'On',
       switchOff: 'Off',
@@ -116,7 +120,7 @@ window.__ModuleLoader__.load({
       return Number.isInteger(n) && n >= 1 && n <= 5 ? n : 1
     }
     function loadPrefs() {
-      const fallback = { escDismiss: true, openSession: true, contextTurns: 1 }
+      const fallback = { escDismiss: true, openSession: true, contextTurns: 1, memory: false }
       try {
         const raw = window.localStorage.getItem(PREFS_KEY)
         if (!raw) return fallback
@@ -125,6 +129,7 @@ window.__ModuleLoader__.load({
           escDismiss: typeof parsed?.escDismiss === 'boolean' ? parsed.escDismiss : true,
           openSession: typeof parsed?.openSession === 'boolean' ? parsed.openSession : true,
           contextTurns: normalizeTurns(parsed?.contextTurns),
+          memory: typeof parsed?.memory === 'boolean' ? parsed.memory : false,
         }
       } catch { return fallback }
     }
@@ -163,10 +168,11 @@ window.__ModuleLoader__.load({
 
     function warn(...args) { try { console.warn('[composer-autocomplete]', ...args) } catch { /* ignore */ } }
 
-    function pushEnabledState(value, openSession, contextTurns) {
+    function pushEnabledState(value, openSession, contextTurns, memory) {
       const body = { enabled: Boolean(value) }
       if (typeof openSession === 'boolean') body.predictOnOpen = openSession
       if (Number.isInteger(contextTurns) && contextTurns >= 1 && contextTurns <= 5) body.contextTurns = contextTurns
+      if (typeof memory === 'boolean') body.memory = memory
       try {
         fetch(API + '/state', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -254,7 +260,7 @@ window.__ModuleLoader__.load({
       try { window.localStorage.setItem(ENABLED_KEY, enabled ? '1' : '0') } catch { /* ignore */ }
       if (!enabled) clearLocalSuggestions()
       notifyEnabled()
-      pushEnabledState(enabled, prefs.openSession, prefs.contextTurns)
+      pushEnabledState(enabled, prefs.openSession, prefs.contextTurns, prefs.memory === true)
     }
 
     function dismissSuggestion(sid) {
@@ -282,6 +288,15 @@ window.__ModuleLoader__.load({
         warn('setDraft failed', error)
         return false
       }
+      // Tell the Host this text came from accepting the prediction, so the next
+      // real user message can be labelled 采纳未改 / 采纳后修改 instead of 手打.
+      try {
+        fetch(API + '/provenance', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId: sid, kind: 'accept', suggestionId: current.id, text: current.text }),
+          keepalive: true,
+        }).catch(() => {})
+      } catch { /* ignore */ }
       // Keep the suggestion alive for the rest of this round: typing only
       // hides the ghost placeholder, and clearing the draft brings it back.
       // It is destroyed by Esc, by the next turn/start, or by turning the
@@ -347,6 +362,7 @@ window.__ModuleLoader__.load({
         // has to guess it from a stale default.
         const openSession = current.openSession !== false
         const contextTurns = normalizeTurns(current.contextTurns)
+        const memory = current.memory === true
         const sid = props.sessionId
         const issue = sid ? issues.get(sid) : null
         const title = (on ? t('toggleOnTitle') : t('toggleOffTitle')) +
@@ -355,8 +371,8 @@ window.__ModuleLoader__.load({
         // Tell the Host our persisted state whenever the toggle, session or
         // the open-session preference changes.
         useEffect(() => {
-          pushEnabledState(on, openSession, contextTurns)
-        }, [on, sid, openSession, contextTurns])
+          pushEnabledState(on, openSession, contextTurns, memory)
+        }, [on, sid, openSession, contextTurns, memory])
 
         // Poll while ON: refreshes presence and syncs the Host's suggestion
         // for this session into the shared store.
@@ -368,11 +384,11 @@ window.__ModuleLoader__.load({
           const tick = async () => {
             ctrl = new AbortController()
             try {
-              const res = await fetch(API + '/suggestion?sessionId=' + encodeURIComponent(sid) + '&onOpen=' + (openSession ? '1' : '0') + '&turns=' + contextTurns, { cache: 'no-store', signal: ctrl.signal })
+              const res = await fetch(API + '/suggestion?sessionId=' + encodeURIComponent(sid) + '&onOpen=' + (openSession ? '1' : '0') + '&turns=' + contextTurns + '&memory=' + (memory ? '1' : '0'), { cache: 'no-store', signal: ctrl.signal })
               if (!res.ok) throw new Error('HTTP ' + res.status)
               const j = await res.json()
               if (dead || !j || !j.ok) return
-              if (typeof j.enabled === 'boolean' && j.enabled !== enabled) pushEnabledState(enabled, openSession, contextTurns)
+              if (typeof j.enabled === 'boolean' && j.enabled !== enabled) pushEnabledState(enabled, openSession, contextTurns, memory)
               if (j.suggestion && typeof j.suggestion.text === 'string') {
                 mutedIssues.delete(sid)
                 updateSuggestion(sid, j.suggestion)
@@ -400,7 +416,7 @@ window.__ModuleLoader__.load({
             if (timer) clearTimeout(timer)
             if (ctrl) ctrl.abort()
           }
-        }, [on, sid, openSession, contextTurns])
+        }, [on, sid, openSession, contextTurns, memory])
 
         return h(React.Fragment, null,
           h('style', { key: 'css' }, CSS),
@@ -535,6 +551,7 @@ window.__ModuleLoader__.load({
               row(t('settingsEscLabel'), t('settingsEscDesc'), switchButton(current.escDismiss, t('settingsEscLabel'), () => setPref('escDismiss', !prefs.escDismiss)), false),
               row(t('settingsOpenLabel'), t('settingsOpenDesc'), switchButton(current.openSession !== false, t('settingsOpenLabel'), () => setPref('openSession', !(prefs.openSession !== false))), false),
               row(t('settingsTurnsLabel'), t('settingsTurnsDesc'), turnsControl, false),
+              row(t('settingsMemoryLabel'), t('settingsMemoryDesc'), switchButton(current.memory === true, t('settingsMemoryLabel'), () => setPref('memory', prefs.memory !== true)), false),
             ),
           ),
           h('p', { className: 'dsh-ca-note', style: SETTINGS_STYLE.note }, t('settingsNote')),

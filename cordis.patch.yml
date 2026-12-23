@@ -14,4 +14,7 @@
         maxSuggestionChars: 120
         maxInputChars: 3600
         contextTurns: 1
+        memory: false
+        memoryChars: 1600
+        memoryRounds: 30
         timeoutMs: 25000
