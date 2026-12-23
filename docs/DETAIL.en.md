@@ -1,4 +1,4 @@
-**Codex Like Composer Autocomplete**: when enabled, each completed assistant reply triggers one small helper-model call that predicts what you are likely to type next, shown as grey ghost text in the empty composer. `Tab` fills the draft without sending; `Esc` can optionally dismiss it.
+**Codex Like Composer Autocomplete**: when enabled, each completed assistant reply triggers one prediction attempt with a small helper model (with automatic fallback, up to 4 candidate models may be called) that predicts what you are likely to type next, shown as grey ghost text in the empty composer. `Tab` fills the draft without sending; `Esc` can optionally dismiss it.
 
 - **Use the switches right below (Autocomplete → Personalization)** — no need to open the component page.
 - **Enable autocomplete**: master switch, shared with the ✨ button in the composer toolbar.
@@ -14,6 +14,6 @@
 
 Only the latest N completed human/assistant rounds' plain text (N = your chosen context depth) is sent to the finally selected model; suggestions are never written to session logs. Each session's first open per DSH run makes one extra model call. Full install, configuration and privacy notes are in `README.md` in the project folder.
 
-**First run:** the master switch is off by default; turning it on makes one extra helper-model call per completed reply, adding a small cost to your usage. Leave the switches as they are for now if you like — everything can be changed here or in Settings → Autocomplete at any time.
+**First run:** the master switch is off by default; turning it on makes one extra prediction attempt per completed reply (with automatic fallback, up to 4 candidate models), adding a small cost to your usage. Leave the switches as they are for now if you like — everything can be changed here or in Settings → Autocomplete at any time.
 
 Some changes grew out of a ChatGPT text-prediction test experiment, from its comparisons and prompt reviews.

@@ -72,6 +72,9 @@ assert.ok(locales.some((l) => l.ns === 'composer-autocomplete' && l.lang === 'zh
 assert.ok(locales.some((l) => l.ns === 'composer-autocomplete' && l.lang === 'en'))
 assert.ok(listeners.window.keydown, 'global keydown capture / bubble listener installed')
 const disposeInject = injectors.get('conversation.input.left')()
+const placeholderInject = injectors.get('conversation.input.placeholder')
+assert.equal(typeof placeholderInject, 'function', 'dynamic placeholder is registered through slots.inject')
+let placeholderDisposer = placeholderInject()
 const toggleReg = slotRegistrations.find((r) => r.options.name === 'conversation.input.left')
 assert.ok(toggleReg, 'toolbar slot registered')
 assert.equal(toggleReg.options.id, 'composer-autocomplete-toggle')
@@ -402,10 +405,11 @@ assert.equal(findNodes(errButton, (n) => n.props?.className === 'dsh-ca-toggle-i
     outcomes: { PREDICTED: 11, ABSTAIN: 1, TIMEOUT: 0, ERROR: 0 }, modelCalls: 12,
     abstainRate: 1 / 12, acceptedUnchanged: 2, acceptedEdited: 1, ignored: 1, resolved: 4,
     unchangedRate: 0.5, editedRate: 0.25, ignoredRate: 0.25, savedChars: 37, avgLatencyMs: 842.4,
-    tokens: { input: 1234, output: 234, callsWithUsage: 12 }, estimatedCost: 0.004, costPer1000: 0.3333,
+    tokens: { input: 1234, output: 234, cacheRead: 100, cacheWrite: 50, callsWithUsage: 12 }, estimatedCost: 0.004, costPer1000: 0.3333,
   }
   const sampleStats = {
     ok: true, currency: '¥', persistent: true, promptVersion: 'V2.2',
+    storage: { persistent: true, lastSavedAt: 123, lastSaveError: 'disk full', loadedFromCorrupt: true },
     pricing: { configured: true, inputPerM: 2, outputPerM: 8, cacheReadPerM: 2 },
     today: sampleToday, totals: sampleToday,
     variants: [
@@ -442,6 +446,10 @@ assert.equal(findNodes(errButton, (n) => n.props?.className === 'dsh-ca-toggle-i
   assert.ok(text.includes('37') && text.includes(':statsSavedUnit'), 'saved typed characters')
   assert.ok(text.includes('¥0.3333'), 'cost per 1,000 predictions with configured currency')
   assert.ok(text.includes(':statsOutcomeAbstain') && text.includes(':statsTokensIn'), 'outcome breakdown and token counters')
+  assert.ok(text.includes(':statsTokensIn') && text.includes('1384'), 'input token total includes uncached input + cache read + cache write')
+  assert.ok(text.includes(':statsCacheRead') && text.includes(':statsCacheWrite'), 'cache read/write tokens are shown separately')
+  assert.ok(text.includes(':statsSaveError') && text.includes('disk full'), 'save errors reported by the host are visible')
+  assert.ok(text.includes(':statsCorruptRecovered'), 'recovery from a corrupt stats file is visible')
   assert.ok(text.includes(':variantTurns') && text.includes(':memoryOff') && text.includes(':memoryOn') && text.includes('V2.2'), 'variant buckets show rounds, memory flag and prompt version')
   assert.equal(findSwitches(view.tree).length, 4, 'stats panel adds no extra switches')
   const resetBtn = findNodes(view.tree, (n) => n.type === 'button' && n.props?.className === 'dsh-ca-stats-reset')[0]
@@ -453,6 +461,32 @@ assert.equal(findNodes(errButton, (n) => n.props?.className === 'dsh-ca-toggle-i
   fetchImpl = baseFetch
 }
 
+// ---- v0.8.1 P3-4: dynamic placeholders follow the placeholder declaration lifetime ----
+{
+  const baseFetch = fetchImpl
+  const sid = 'redecl'
+  fetchImpl = async (url, init = {}) => {
+    const u = String(url)
+    if (u.includes('/suggestion?sessionId=' + sid)) {
+      fetchLog.push({ url: u, method: init.method || 'GET', body: init.body })
+      return { ok: true, json: async () => ({ ok: true, enabled: true, status: 'ready', suggestion: { id: 99, text: '重注册后的灰字' } }) }
+    }
+    return baseFetch(url, init)
+  }
+  assert.equal(typeof placeholderDisposer, 'function', 'placeholder declaration lifecycle is active')
+  const out = render(toggleReg.component, { sessionId: sid, inputActions: {} })
+  for (const eff of out.effects) { const d = eff.fn(); if (typeof d === 'function') effectCleanups.push(d) }
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  const findReg = () => slotRegistrations.find((r) => r.options.name === 'conversation.input.placeholder' && r.options.select({ sessionId: sid }))
+  assert.ok(findReg(), 'suggestion registers a dynamic placeholder while the slot declaration is alive')
+  placeholderDisposer()
+  assert.ok(!findReg(), 'collapsing the placeholder declaration disposes the dynamic registration')
+  placeholderDisposer = placeholderInject()
+  assert.ok(findReg(), 'a still-needed session is registered again when the slot declaration returns (no new poll needed)')
+  fetchImpl = baseFetch
+}
+
 // cleanup timers/listeners
+if (typeof placeholderDisposer === 'function') placeholderDisposer()
 for (const d of [...effectCleanups, ...cleanups]) { try { d() } catch { /* ignore */ } }
 console.log('client smoke tests passed ✔')

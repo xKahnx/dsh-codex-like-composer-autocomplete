@@ -112,12 +112,14 @@ function readJsonBody(req, limit = 65536) {
 
 function tailChars(text, limit) {
   const chars = Array.from(String(text || ''))
+  if (limit <= 0) return ''
   if (chars.length <= limit) return chars.join('')
   return '…' + chars.slice(chars.length - limit + 1).join('')
 }
 
 function headChars(text, limit) {
   const chars = Array.from(String(text || ''))
+  if (limit <= 0) return ''
   if (chars.length <= limit) return chars.join('')
   return chars.slice(0, Math.max(0, limit - 1)).join('') + '…'
 }
@@ -286,6 +288,24 @@ function promptUserText(exchange, clippedText, truncated) {
   return clippedText
 }
 
+/**
+ * Render a user message for the prompt within `budget` characters (counted on
+ * the displayed text, provenance markers included). When the full marked text
+ * does not fit, fall back to plain text (truncated from the tail if needed):
+ * losing the ⟦…⟧ hint down-weights retained prediction spans, which is the
+ * safer direction against self-imitation than exceeding the input budget.
+ */
+function fitUserDisplay(exchange, budget) {
+  const room = Math.max(0, Math.floor(Number(budget) || 0))
+  if (room <= 0) return ''
+  const plain = String(exchange?.user ?? '')
+  if (countChars(plain) <= room) {
+    const marked = promptUserText(exchange, plain, false)
+    return countChars(marked) <= room ? marked : plain
+  }
+  return tailChars(plain, room)
+}
+
 function extractText(content) {
   if (!Array.isArray(content)) return ''
   const parts = []
@@ -327,22 +347,54 @@ export function cleanSuggestion(raw, maxChars = 120) {
  * treated as the same silent outcome. The marker itself is never shown or
  * inserted into the composer.
  */
+function normalizeAbstainCandidate(value) {
+  let s = String(value ?? '').replace(/\r/g, '').split('\n')[0].trim()
+  for (let i = 0; i < 4; i += 1) {
+    const before = s
+    // Bullet / quote / backtick / bold wrappers models commonly put around a marker.
+    s = s.replace(/^(?:[-+>•]\s+)/, '')
+      .replace(/^[\s"'`“”‘’「」『』*_~]+/, '')
+      .replace(/[\s"'`“”‘’「」『』*_~]+$/, '')
+      .trim()
+    // Optional answer prefix ("建议：NO_PREDICTION", "Suggestion: NO_PREDICTION").
+    s = s.replace(/^(?:建议|下一句|预测|可能的下一句|回复建议|suggestion|prediction|next(?:\s+(?:prompt|message))?)\s*[:：]\s*/i, '').trim()
+    if (s === before) break
+  }
+  return s
+}
+
+function isAbstainMarker(value) {
+  const s = normalizeAbstainCandidate(value)
+  if (!s) return false
+  return /^NO[_ ]?PREDICTION(?:\b|[^A-Za-z])/i.test(s)
+    || /^(?:NO[_ ]?PREDICT|ABSTAIN|SKIP)[.。!！]?$/i.test(s)
+}
+
 export function parsePrediction(raw, maxChars = 120) {
   const text = String(raw ?? '').replace(/\r/g, '').trim()
   if (!text) return { text: '', abstained: true }
   const fenced = text.match(/^```[a-zA-Z0-9_-]*\s*\n([\s\S]*?)\n```$/)
   const inner = (fenced ? fenced[1] : text).trim()
+  if (!inner) return { text: '', abstained: true }
+  // Structured refusal: inspect the parsed object instead of matching only an
+  // exact compact string, so extra fields such as {"abstain":true,"reason":"…"}
+  // are recognized too.
+  if (inner.startsWith('{') && inner.endsWith('}')) {
+    try {
+      const obj = JSON.parse(inner)
+      if (obj && typeof obj === 'object') {
+        if (obj.abstain === true || obj.suggestion === null) return { text: '', abstained: true }
+      }
+    } catch { /* not JSON: fall through to text parsing */ }
+  }
   const firstLine = inner.split('\n')[0].trim()
-  const compact = inner.replace(/\s+/g, '')
-  if (
-    /^NO[_ ]?PREDICTION(?:\b|[^A-Za-z])/i.test(firstLine)
-    || /^(?:NO[_ ]?PREDICT|ABSTAIN|SKIP)[.。!！]?$/i.test(firstLine)
-    || /^\{\s*"abstain"\s*:\s*true\s*\}$/i.test(compact)
-    || /^\{\s*"suggestion"\s*:\s*null\s*\}$/i.test(compact)
-  ) {
+  if (isAbstainMarker(firstLine) || isAbstainMarker(normalizeAbstainCandidate(firstLine))) {
     return { text: '', abstained: true }
   }
   const cleaned = cleanSuggestion(inner, maxChars)
+  // Cleaning can reveal the marker: `"NO_PREDICTION"` -> NO_PREDICTION,
+  // `建议：NO_PREDICTION` -> NO_PREDICTION, `**NO_PREDICTION**` -> NO_PREDICTION.
+  if (isAbstainMarker(cleaned)) return { text: '', abstained: true }
   return { text: cleaned, abstained: !cleaned }
 }
 
@@ -529,6 +581,7 @@ export function apply(ctx, rawConfig = {}) {
       acceptedUnchanged: 0,
       acceptedEdited: 0,
       ignored: 0,
+      dropped: 0,
       savedChars: 0,
     }
   }
@@ -541,7 +594,7 @@ export function apply(ctx, rawConfig = {}) {
     const c = emptyCounters()
     if (!raw || typeof raw !== 'object') return c
     const num = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0)
-    for (const key of ['predictions', 'modelCalls', 'callsWithUsage', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'latencyMsSum', 'acceptedUnchanged', 'acceptedEdited', 'ignored', 'savedChars']) {
+    for (const key of ['predictions', 'modelCalls', 'callsWithUsage', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'latencyMsSum', 'acceptedUnchanged', 'acceptedEdited', 'ignored', 'dropped', 'savedChars']) {
       c[key] = num(raw[key])
     }
     if (raw.outcomes && typeof raw.outcomes === 'object') {
@@ -550,25 +603,63 @@ export function apply(ctx, rawConfig = {}) {
     return c
   }
 
+  let statsLoadedCorrupt = false
+  let statsCorruptBackup = null
+  let statsCorruptBackupPending = false
+  let statsLoadError = null
+
+  function quarantineCorruptStats(reason) {
+    statsLoadedCorrupt = true
+    statsLoadError = reason
+    const backup = statsPath + '.corrupt-' + Date.now()
+    try {
+      fs.renameSync(statsPath, backup)
+      statsCorruptBackup = backup
+      statsCorruptBackupPending = false
+      warn('stats file was corrupt; backed it up and started fresh', { backup, error: reason })
+    } catch (err) {
+      statsCorruptBackupPending = true
+      warn('stats file was corrupt and could not be backed up yet; will retry before overwriting', { error: String(err?.message || err) })
+    }
+  }
+
   function loadStats() {
     const fresh = emptyStats()
     if (!statsPath) return fresh
+    let raw
     try {
       if (!fs.existsSync(statsPath)) return fresh
-      const parsed = JSON.parse(fs.readFileSync(statsPath, 'utf8'))
-      if (!parsed || typeof parsed !== 'object') return fresh
-      fresh.updatedAt = Number(parsed.updatedAt) || 0
-      fresh.totals = normalizeCounters(parsed.totals)
-      if (parsed.days && typeof parsed.days === 'object') {
-        for (const [day, c] of Object.entries(parsed.days)) {
-          if (/^\d{4}-\d{2}-\d{2}$/.test(day)) fresh.days[day] = normalizeCounters(c)
-        }
-      }
-      if (parsed.variants && typeof parsed.variants === 'object') {
-        for (const [key, c] of Object.entries(parsed.variants)) fresh.variants[String(key)] = normalizeCounters(c)
-      }
+      raw = fs.readFileSync(statsPath, 'utf8')
     } catch (err) {
-      warn('stats file unreadable; starting with empty statistics', { error: String(err?.message || err) })
+      statsLoadError = String(err?.message || err)
+      warn('stats file unreadable; starting with empty statistics', { error: statsLoadError })
+      return fresh
+    }
+    let parsed
+    try {
+      parsed = JSON.parse(raw)
+    } catch (err) {
+      quarantineCorruptStats(String(err?.message || err))
+      return fresh
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      quarantineCorruptStats('stats root is not an object')
+      return fresh
+    }
+    fresh.updatedAt = Number(parsed.updatedAt) || 0
+    fresh.totals = normalizeCounters(parsed.totals)
+    if (parsed.days && typeof parsed.days === 'object') {
+      for (const [day, c] of Object.entries(parsed.days)) {
+        if (/^\d{4}-\d{2}-\d{2}$/.test(day)) fresh.days[day] = normalizeCounters(c)
+      }
+    }
+    if (parsed.variants && typeof parsed.variants === 'object') {
+      for (const [key, c] of Object.entries(parsed.variants)) {
+        // Only our own fixed-shape keys are kept; unknown/__proto__ keys from a
+        // tampered file are ignored instead of echoed by /stats.
+        if (!/^turns=\d+;memory=(?:on|off);prompt=[A-Za-z0-9._-]+$/.test(key)) continue
+        fresh.variants[key] = normalizeCounters(c)
+      }
     }
     return fresh
   }
@@ -576,18 +667,32 @@ export function apply(ctx, rawConfig = {}) {
   const statsData = loadStats()
   let statsSaveTimer = null
   let statsWarned = false
+  let statsLastSaveError = null
+  let statsLastSavedAt = 0
   function saveStatsNow() {
-    if (!statsPath) return
+    if (!statsPath) return { ok: true, persistent: false }
     try {
       fs.mkdirSync(path.dirname(statsPath), { recursive: true })
+      if (statsCorruptBackupPending) {
+        const backup = statsPath + '.corrupt-' + Date.now()
+        fs.renameSync(statsPath, backup)
+        statsCorruptBackup = backup
+        statsCorruptBackupPending = false
+      }
       const tmp = statsPath + '.tmp-' + process.pid
       fs.writeFileSync(tmp, JSON.stringify(statsData))
       fs.renameSync(tmp, statsPath)
+      statsLastSavedAt = Date.now()
+      statsLastSaveError = null
+      statsWarned = false
+      return { ok: true, persistent: true, savedAt: statsLastSavedAt }
     } catch (err) {
+      statsLastSaveError = String(err?.message || err)
       if (!statsWarned) {
         statsWarned = true
-        warn('stats save failed; statistics stay in memory', { error: String(err?.message || err) })
+        warn('stats save failed; statistics stay in memory', { error: statsLastSaveError })
       }
+      return { ok: false, persistent: true, error: statsLastSaveError }
     }
   }
   function touchStats() {
@@ -601,7 +706,8 @@ export function apply(ctx, rawConfig = {}) {
   }
   function flushStats() {
     if (statsSaveTimer) { clearTimeout(statsSaveTimer); statsSaveTimer = null }
-    if (statsPath) saveStatsNow()
+    if (statsPath) return saveStatsNow()
+    return { ok: true, persistent: false }
   }
 
   function localDayKey(at = Date.now()) {
@@ -614,8 +720,8 @@ export function apply(ctx, rawConfig = {}) {
     return 'turns=' + clampContextTurns(turns, 1) + ';memory=' + (memory ? 'on' : 'off') + ';prompt=' + PROMPT_VERSION
   }
 
-  function statBuckets(variant, at) {
-    const day = localDayKey(at)
+  function statBuckets(variant, dayOrAt = Date.now()) {
+    const day = typeof dayOrAt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dayOrAt) ? dayOrAt : localDayKey(dayOrAt)
     if (!statsData.days[day]) statsData.days[day] = emptyCounters()
     if (!statsData.variants[variant]) statsData.variants[variant] = emptyCounters()
     return [statsData.totals, statsData.days[day], statsData.variants[variant]]
@@ -637,8 +743,7 @@ export function apply(ctx, rawConfig = {}) {
   }
 
   function recordOutcomeStat({ outcome, latencyMs, variant, modelCalls, usage }) {
-    const at = Date.now()
-    for (const c of statBuckets(variant, at)) {
+    for (const c of statBuckets(variant, localDayKey())) {
       c.predictions += 1
       c.outcomes[outcome] = (c.outcomes[outcome] || 0) + 1
       c.modelCalls += Math.max(0, Number(modelCalls) || 0)
@@ -648,15 +753,25 @@ export function apply(ctx, rawConfig = {}) {
     touchStats()
   }
 
-  /** kind: 'unchanged' | 'edited' | 'ignored' — one resolution per shown suggestion. */
-  function recordChoiceStat(kind, savedChars, variant) {
-    const at = Date.now()
-    for (const c of statBuckets(variant || variantKeyFor(), at)) {
+  /**
+   * kind: 'unchanged' | 'edited' | 'ignored' — one resolution per shown
+   * suggestion. Choices are attributed to the prediction's own day (not the
+   * day the user happened to send), so today's funnel stays consistent across
+   * midnight.
+   */
+  function recordChoiceStat(kind, savedChars, variant, day) {
+    for (const c of statBuckets(variant || variantKeyFor(), day || localDayKey())) {
       if (kind === 'unchanged') c.acceptedUnchanged += 1
       else if (kind === 'edited') c.acceptedEdited += 1
       else c.ignored += 1
-      c.savedChars += Math.max(0, Number(savedChars) || 0)
+      if (kind !== 'ignored') c.savedChars += Math.max(0, Number(savedChars) || 0)
     }
+    touchStats()
+  }
+
+  /** A shown suggestion withdrawn by a settings change before any user action. */
+  function recordDroppedStat(variant, day) {
+    for (const c of statBuckets(variant || variantKeyFor(), day || localDayKey())) c.dropped += 1
     touchStats()
   }
 
@@ -677,6 +792,7 @@ export function apply(ctx, rawConfig = {}) {
       acceptedUnchanged: c.acceptedUnchanged,
       acceptedEdited: c.acceptedEdited,
       ignored: c.ignored,
+      dropped: c.dropped,
       resolved,
       unchangedRate: rate(c.acceptedUnchanged, resolved),
       editedRate: rate(c.acceptedEdited, resolved),
@@ -698,6 +814,13 @@ export function apply(ctx, rawConfig = {}) {
       currency,
       promptVersion: PROMPT_VERSION,
       persistent: Boolean(statsPath),
+      storage: {
+        persistent: Boolean(statsPath),
+        lastSavedAt: statsLastSavedAt || null,
+        lastSaveError: statsLastSaveError,
+        loadedFromCorrupt: statsLoadedCorrupt,
+        corruptBackupCreated: Boolean(statsCorruptBackup || statsCorruptBackupPending),
+      },
       pricing: {
         configured: priced,
         inputPerM: priceInputPerM,
@@ -715,7 +838,7 @@ export function apply(ctx, rawConfig = {}) {
     statsData.days = {}
     statsData.variants = {}
     statsData.updatedAt = Date.now()
-    flushStats()
+    return flushStats()
   }
 
   function sessionIdOf(session) {
@@ -729,10 +852,16 @@ export function apply(ctx, rawConfig = {}) {
       // enters `exchanges` when it ends as `completed`.
       exchanges: [], currentUser: '', currentAssistant: '', currentProvenance: 'typed',
       currentProvenanceDetail: null,
-      lastAccept: null, abstained: false,
+      // Frozen snapshot of the latest Tab accept: { text, at, suggestionId,
+      // variantKey, day }. Survives clearAll/turn starts until a real user
+      // message consumes it, so later settings changes cannot move it to a
+      // different experiment bucket or a different day.
+      acceptedChoice: null,
+      abstained: false,
       outcome: null, outcomeAt: 0, lastLatencyMs: null,
-      // The suggestion currently shown to this session, and how the user
-      // eventually treated it (for quality statistics). resolved 后不再计数。
+      // The suggestion currently shown to this session: { suggestionId,
+      // variantKey, day, resolved, accepted }. Every pending choice ends as
+      // accepted/edited/ignored/dropped; it is never silently overwritten.
       pendingChoice: null,
       lastEvent: '', lastEventAt: 0,
       // completed: the last turn ended as `completed`; only then may we predict.
@@ -786,6 +915,15 @@ export function apply(ctx, rawConfig = {}) {
       st.outcome = null
       st.outcomeAt = 0
       st.lastLatencyMs = null
+      // Withdrawing a suggestion because the user changed settings/turned the
+      // feature off is not "ignored"; count it as dropped (excluded from the
+      // acceptance-rate denominator) and never leave it dangling. An accepted
+      // snapshot is kept until the next real message settles it.
+      const pending = st.pendingChoice
+      if (pending && !pending.resolved) {
+        pending.resolved = true
+        if (!pending.accepted) recordDroppedStat(pending.variantKey, pending.day)
+      }
       st.pendingChoice = null
     }
   }
@@ -801,24 +939,38 @@ export function apply(ctx, rawConfig = {}) {
     if (!memoryEnabled || !older.length) return ''
     const header = '【更早的长期记忆（旧对话压缩：用户原话优先，助手回复只留摘要）】'
     const window = older.slice(-memoryRounds)
-    const usable = memoryChars - Array.from(header).length - 2
+    // The block is followed by one '\n' before the recent transcript; that
+    // separator is charged to memoryChars so memory + recent totals stay within
+    // memoryChars + maxInputChars. Each entry adds one more newline.
+    const budget = memoryChars - 1
+    const headerLen = countChars(header)
+    let usable = budget - headerLen - window.length
     if (usable < 60) return ''
-    while (window.length > 1 && Math.floor(usable / window.length) < 24) window.shift()
+    while (window.length > 1 && Math.floor(usable / window.length) < 24) {
+      window.shift()
+      usable = budget - headerLen - window.length
+    }
     const share = Math.floor(usable / window.length)
     if (share < 24) return ''
     const entriesNewestFirst = []
     for (let i = window.length - 1; i >= 0; i -= 1) {
       const ex = window[i]
       const prefix = `- 用户[${provenanceLabel(ex.provenance)}]：`
-      const room = share - Array.from(prefix).length
+      const room = share - countChars(prefix)
       if (room < 8) continue
       const wantGist = room >= 36 && Boolean(ex.assistant)
       const userBudget = wantGist ? Math.max(12, Math.floor(room * 0.5)) : room
-      const userText = headChars(String(ex.user || '').replace(/\s+/g, ' ').trim(), userBudget)
+      const plainNorm = String(ex.user || '').replace(/\s+/g, ' ').trim()
+      const markedNorm = promptUserText(ex, String(ex.user || ''), false).replace(/\s+/g, ' ').trim()
+      // Keep ⟦…⟧ markers when the whole message + markers fits the share;
+      // otherwise use plain (head-truncated) text without dangling markers.
+      const userText = (countChars(plainNorm) <= userBudget && countChars(markedNorm) <= userBudget)
+        ? markedNorm
+        : headChars(plainNorm, userBudget)
       let entry = prefix + userText
       if (wantGist) {
         const gistPrefix = '；助手摘要：'
-        const left = share - Array.from(entry).length - Array.from(gistPrefix).length
+        const left = share - countChars(entry) - countChars(gistPrefix)
         if (left >= 8) entry += gistPrefix + assistantGist(ex.assistant, left)
       }
       entriesNewestFirst.push(entry)
@@ -835,52 +987,76 @@ export function apply(ctx, rawConfig = {}) {
     const latest = picked[picked.length - 1]
     const older = picked.slice(0, -1)
     const memoryOlder = all.slice(0, Math.max(0, all.length - keep))
-    // Reserve room for labels and instructions; keep the latest human prompt
-    // intact first (up to 35% of the budget), then give the rest to its reply
-    // and to older full rounds. The transcript never exceeds maxInputChars, so
-    // choosing more rounds does not mean unbounded input cost.
-    const overhead = 320
-    const usable = Math.max(400, maxInputChars - overhead)
-    const latestUserLimit = Math.max(160, Math.min(1400, Math.floor(usable * 0.35)))
-    const latestUser = tailChars(latest.user, latestUserLimit)
-    const latestUserTruncated = countChars(latest.user) > latestUserLimit
-    const latestDisplayUser = promptUserText(latest, latestUser, latestUserTruncated)
-    const olderReserve = older.length ? Math.floor(usable * 0.2) : 0
-    const latestAssistantLimit = Math.max(160, usable - Array.from(latestUser).length - olderReserve)
-    const latestAssistant = tailChars(latest.assistant, latestAssistantLimit)
-    const usedByLatest = Array.from(latestUser).length + Array.from(latestAssistant).length
-    const remaining = Math.max(0, usable - usedByLatest)
+    const recentHeader = picked.length > 1 ? `【最近 ${picked.length} 轮完整对话（从早到晚）】` : '【最近一轮对话】'
+    const instruction = '请预测用户（也就是最后提问的一方）接下来最可能输入的一句话：'
+    const labelFor = (provenance) => `用户[${provenanceLabel(provenance)}]：`
+    const latestLabel = labelFor(latest.provenance)
+    // Budget by the *displayed* text: provenance markers ⟦…⟧ and labels count
+    // toward maxInputChars. Every older round could carry the longest label
+    // (采纳后修改), so use that for the static reserve; actual labels are never longer.
+    const olderMax = older.length
+    const longestOlderLabel = '用户[采纳后修改]：'
+    const staticChars = countChars(recentHeader) + countChars(instruction)
+      + countChars(latestLabel) + countChars('助手：')
+      + olderMax * (countChars(longestOlderLabel) + countChars('助手：'))
+      + (4 + 3 * olderMax) // newlines after joining the recent parts with '\n'
+      + 2 // safety margin
+    const usable = Math.max(40, maxInputChars - staticChars)
+    const latestLimit = Math.min(usable, 1400, Math.max(40, Math.floor(usable * 0.35)))
+    const latestDisplayUser = fitUserDisplay(latest, latestLimit)
+    const latestUserLen = countChars(latestDisplayUser)
+    const olderReserve = older.length ? Math.min(Math.floor(usable * 0.2), Math.max(0, usable - latestUserLen)) : 0
+    const latestAssistantBudget = Math.max(0, usable - latestUserLen - olderReserve)
+    const latestAssistant = tailChars(latest.assistant, latestAssistantBudget)
+    const remaining = Math.max(0, usable - latestUserLen - countChars(latestAssistant))
     const olderIncluded = []
     if (older.length && remaining >= 60 * older.length) {
       const share = Math.floor(remaining / older.length)
       for (const ex of older) {
-        const uLimit = Math.max(30, Math.floor(share * 0.4))
-        const user = tailChars(ex.user, uLimit)
-        const userTruncated = countChars(ex.user) > uLimit
-        const aLimit = Math.max(20, share - Array.from(user).length - 4)
-        const assistant = tailChars(ex.assistant, aLimit)
-        olderIncluded.push({
-          user, displayUser: promptUserText(ex, user, userTruncated), assistant, provenance: ex.provenance,
-        })
+        const uBudget = Math.min(share, Math.max(20, Math.floor(share * 0.4)))
+        const displayUser = fitUserDisplay(ex, uBudget)
+        const uLen = countChars(displayUser)
+        const aBudget = Math.max(0, share - uLen - 2)
+        const assistant = aBudget > 1 ? tailChars(ex.assistant, aBudget) : ''
+        olderIncluded.push({ label: labelFor(ex.provenance), displayUser, assistant })
       }
     }
-    const parts = []
-    const memoryBlock = buildMemoryBlock(memoryOlder)
-    if (memoryBlock) {
-      parts.push(memoryBlock)
-      parts.push('')
-    }
-    parts.push(picked.length > 1 ? `【最近 ${picked.length} 轮完整对话（从早到晚）】` : '【最近一轮对话】')
+    const parts = [recentHeader]
     for (const ex of olderIncluded) {
-      parts.push(`用户[${provenanceLabel(ex.provenance)}]：${ex.displayUser}`)
+      parts.push(`${ex.label}${ex.displayUser}`)
       parts.push(`助手：${ex.assistant}`)
       parts.push('')
     }
-    parts.push(`用户[${provenanceLabel(latest.provenance)}]：${latestDisplayUser}`)
+    parts.push(`${latestLabel}${latestDisplayUser}`)
     parts.push(`助手：${latestAssistant}`)
     parts.push('')
-    parts.push('请预测用户（也就是最后提问的一方）接下来最可能输入的一句话：')
-    return parts.join('\n')
+    parts.push(instruction)
+    let recentBody = parts.join('\n')
+    if (countChars(recentBody) > maxInputChars) {
+      // Defensive fallback (the arithmetic above should make this unreachable):
+      // keep only the latest exchange, trimmed to the available room.
+      const minimalStatic = countChars(recentHeader) + countChars(instruction)
+        + countChars(latestLabel) + countChars('助手：') + 4
+      const room = Math.max(0, maxInputChars - minimalStatic)
+      let uBudget = Math.floor(room * 0.5)
+      let u = fitUserDisplay(latest, uBudget)
+      let aBudget = Math.max(0, room - countChars(u))
+      let a = aBudget > 0 ? tailChars(latest.assistant, aBudget) : ''
+      let total = minimalStatic + countChars(u) + countChars(a)
+      while (total > maxInputChars && countChars(u) > 0) {
+        uBudget = countChars(u) - 1
+        u = fitUserDisplay(latest, uBudget)
+        total = minimalStatic + countChars(u) + countChars(a)
+      }
+      while (total > maxInputChars && countChars(a) > 0) {
+        aBudget = Math.max(0, aBudget - 1)
+        a = aBudget > 0 ? tailChars(latest.assistant, aBudget) : ''
+        total = minimalStatic + countChars(u) + countChars(a)
+      }
+      recentBody = [recentHeader, `${latestLabel}${u}`, `助手：${a}`, '', instruction].join('\n')
+    }
+    const memoryBlock = buildMemoryBlock(memoryOlder)
+    return memoryBlock ? memoryBlock + '\n' + recentBody : recentBody
   }
 
   function keyFor(st) {
@@ -964,32 +1140,63 @@ export function apply(ctx, rawConfig = {}) {
   // Model catalog from the Host's own LLM service. Cached briefly so opening
   // several sessions in a row does not re-list every provider each time.
   let catalogCache = { at: 0, items: [] }
-  function boundedCall(promise, ms = 1500) {
-    let timer
-    return Promise.race([
-      Promise.resolve(promise),
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('catalog lookup timed out')), ms) }),
-    ]).finally(() => clearTimeout(timer))
+  function boundedCall(promise, ms = 1500, signal = null) {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) { reject(new Error('catalog lookup aborted')); return }
+      let done = false
+      let timer = null
+      const onAbort = () => finish(reject, new Error('catalog lookup aborted'))
+      const finish = (fn, value) => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        if (signal) signal.removeEventListener('abort', onAbort)
+        fn(value)
+      }
+      timer = setTimeout(() => finish(reject, new Error('catalog lookup timed out')), Math.max(0, ms))
+      if (signal) signal.addEventListener('abort', onAbort, { once: true })
+      Promise.resolve(promise).then((v) => finish(resolve, v), (e) => finish(reject, e))
+    })
   }
-  async function loadModelCatalog() {
+  const isCatalogTransient = (err, signal) => Boolean(signal?.aborted) || /catalog lookup (timed out|aborted)/.test(String(err?.message || err))
+  // `deadline` is the prediction's timeout instant; catalog lookups race
+  // against both that deadline and the request AbortSignal, so a slow catalog
+  // can never hold a prediction open past its budget.
+  async function loadModelCatalog(deadline = Date.now() + 1500, signal = null) {
     const ttl = catalogCache.items.length ? 60000 : 15000
     if (catalogCache.at && Date.now() - catalogCache.at < ttl) return catalogCache.items
     const items = []
+    let transient = false
     const llm = ctx.llm
+    const budget = () => Math.min(1500, deadline - Date.now())
     if (llm && typeof llm.listProviders === 'function' && typeof llm.listModels === 'function') {
       let providers = []
-      try { providers = await boundedCall(llm.listProviders()) } catch { providers = [] }
-      for (const prov of Array.isArray(providers) ? providers : []) {
-        if (!prov || typeof prov.id !== 'string' || !prov.id) continue
-        try {
-          const models = await boundedCall(llm.listModels(prov.id))
-          for (const m of Array.isArray(models) ? models : []) {
-            if (m && typeof m.id === 'string' && m.id) items.push({ provider: prov.id, id: m.id, name: String(m.name || m.id) })
+      if (signal?.aborted || budget() <= 0) return items
+      try {
+        providers = await boundedCall(llm.listProviders(), budget(), signal)
+      } catch (err) {
+        providers = []
+        if (isCatalogTransient(err, signal)) transient = true
+      }
+      if (!transient) {
+        for (const prov of Array.isArray(providers) ? providers : []) {
+          if (signal?.aborted || budget() <= 0) { transient = true; break }
+          if (!prov || typeof prov.id !== 'string' || !prov.id) continue
+          try {
+            const models = await boundedCall(llm.listModels(prov.id), budget(), signal)
+            for (const m of Array.isArray(models) ? models : []) {
+              if (m && typeof m.id === 'string' && m.id) items.push({ provider: prov.id, id: m.id, name: String(m.name || m.id) })
+            }
+          } catch (err) {
+            if (isCatalogTransient(err, signal)) { transient = true; break }
+            /* this provider's catalog is unavailable; try the next one */
           }
-        } catch { /* this provider's catalog is unavailable; skip it */ }
+        }
       }
     }
-    catalogCache = { at: Date.now(), items }
+    // Cache complete (or quickly-failed, non-timeout) results; never cache a
+    // partial list cut short by timeout/abort, so a later prediction can retry.
+    if (!transient && !signal?.aborted) catalogCache = { at: Date.now(), items }
     return items
   }
 
@@ -1015,7 +1222,7 @@ export function apply(ctx, rawConfig = {}) {
    *      half-explicit provider/model constraint.
    * Each candidate is tried in order until one returns text.
    */
-  async function resolveCandidates(st) {
+  function buildKnownCandidates(st) {
     const autoP = isAutoValue(cfg.provider)
     const autoM = isAutoValue(cfg.model)
     const explicit = !autoP && !autoM
@@ -1034,13 +1241,32 @@ export function apply(ctx, rawConfig = {}) {
       const fits = (autoP || sm.provider === cfg.provider) && (autoM || sm.model === cfg.model)
       if (fits || explicit) add(sm.provider, sm.model, 'session')
     }
-    const catalog = await loadModelCatalog()
+    if (!out.length && sm) add(sm.provider, sm.model, 'session')
+    return out
+  }
+
+  /**
+   * Cheap catalog candidates are fetched lazily, only after the known explicit
+   * and session-model candidates were absent or failed. A slow/hanging model
+   * catalog therefore cannot delay or starve an already usable session model.
+   */
+  async function loadFallbackCandidates(st, existing, deadline, signal) {
+    const autoP = isAutoValue(cfg.provider)
+    const autoM = isAutoValue(cfg.model)
+    const seen = new Set(existing.map((c) => c.provider + '\u0000' + c.model))
+    const catalog = await loadModelCatalog(deadline, signal)
     const ranked = catalog
       .filter((m) => (autoP || m.provider === cfg.provider) && (autoM || m.id === cfg.model))
       .filter((m) => catalogScore(m) > -1000)
       .sort((a, b) => catalogScore(b) - catalogScore(a))
-    for (const m of ranked) add(m.provider, m.id, 'catalog')
-    if (!out.length && sm) add(sm.provider, sm.model, 'session')
+    const out = []
+    for (const m of ranked) {
+      if (existing.length + out.length >= 4) break
+      const k = m.provider + '\u0000' + m.id
+      if (seen.has(k)) continue
+      seen.add(k)
+      out.push({ provider: m.provider, model: m.id, source: 'catalog' })
+    }
     return out
   }
 
@@ -1109,15 +1335,30 @@ export function apply(ctx, rawConfig = {}) {
         e.code = 'LLM_UNAVAILABLE'
         throw e
       }
-      const candidates = await resolveCandidates(st)
-      if (!candidates.length) {
-        const e = new Error('no usable model found; configure provider/model in cordis.patch.yml')
-        e.code = 'NO_MODEL'
-        throw e
-      }
-      for (const cand of candidates) {
+      const candidates = buildKnownCandidates(st)
+      let catalogLoaded = false
+      for (let ci = 0; ; ci += 1) {
         if (!isCurrent()) return
         if (timedOut || signal.aborted) break
+        if (ci >= candidates.length) {
+          // Known candidates (explicit config / current session model) are
+          // tried first. Only when none exist or all have failed do we pay for
+          // catalog discovery, within the remaining prediction deadline.
+          if (catalogLoaded) break
+          catalogLoaded = true
+          const more = await loadFallbackCandidates(st, candidates, startedAt + timeoutMs, signal)
+          if (!isCurrent()) return
+          // Catalog's own deadline timer can race ahead of the prediction timer
+          // by a tick; treat reaching the deadline as a timeout either way.
+          if (!timedOut && Date.now() >= startedAt + timeoutMs) {
+            timedOut = true
+            try { controller.abort() } catch { /* ignore */ }
+          }
+          if (timedOut || signal.aborted) break
+          for (const cand of more) if (candidates.length < 4) candidates.push(cand)
+          if (ci >= candidates.length) break
+        }
+        const cand = candidates[ci]
         try {
           const call = await ctx.llm.prepareCall(
             { provider: cand.provider, model: cand.model, maxTokens: maxOutputTokens },
@@ -1172,9 +1413,19 @@ export function apply(ctx, rawConfig = {}) {
             break
           }
           const text = parsed.text
-          const suggestion = { id: ++idSeq, text, createdAt: Date.now(), variant }
+          const createdAt = Date.now()
+          const day = localDayKey(createdAt)
+          const suggestion = { id: ++idSeq, text, createdAt, variant, day }
+          // A still-unresolved previous suggestion must not vanish silently if
+          // a new one replaces it: accepted ones are represented by
+          // acceptedChoice; everything else becomes an explicit dropped record.
+          const previous = st.pendingChoice
+          if (previous && !previous.resolved) {
+            previous.resolved = true
+            if (!previous.accepted) recordDroppedStat(previous.variantKey, previous.day)
+          }
           st.suggestion = suggestion
-          st.pendingChoice = { suggestionId: suggestion.id, variantKey: variant, resolved: false, accepted: false }
+          st.pendingChoice = { suggestionId: suggestion.id, variantKey: variant, day, resolved: false, accepted: false }
           st.status = 'ready'
           st.error = null
           st.abstained = false
@@ -1210,13 +1461,22 @@ export function apply(ctx, rawConfig = {}) {
         warn('prediction failed', { sessionId: sid, outcome: st.outcome, error: st.error })
         return
       }
-      st.status = 'idle'
       if (timedOut) {
         st.status = 'error'
         st.error = `timed out after ${timeoutMs} ms`
         settle('TIMEOUT')
         warn('prediction failed', { sessionId: sid, outcome: st.outcome, error: st.error })
-      } else if (!signal.aborted) {
+        return
+      }
+      if (!candidates.length) {
+        st.status = 'error'
+        st.error = 'NO_MODEL: no usable model found; configure provider/model in cordis.patch.yml'
+        settle('ERROR')
+        warn('prediction failed', { sessionId: sid, outcome: st.outcome, error: st.error })
+        return
+      }
+      st.status = 'idle'
+      if (!signal.aborted) {
         st.status = 'error'
         st.error = 'prediction produced no result'
         settle('ERROR')
@@ -1254,27 +1514,25 @@ export function apply(ctx, rawConfig = {}) {
   }
 
   function classifyUserText(st, text) {
-    const accepted = st.lastAccept
-    st.lastAccept = null
+    const accepted = st.acceptedChoice
+    st.acceptedChoice = null
     const result = analyzeProvenance(text, accepted ? accepted.text : null)
     const pending = st.pendingChoice
-    if (accepted) {
-      // Attribute the accept/edit to the suggestion that was actually taken;
-      // fall back to the current experimental condition if it is unknown.
-      const matchesPending = Boolean(pending) && (
-        accepted.suggestionId === undefined || accepted.suggestionId === null
-        || pending.suggestionId === accepted.suggestionId
-      )
-      const variant = matchesPending ? pending.variantKey : variantKeyFor()
-      if (matchesPending) pending.resolved = true
-      if (result.kind === 'accepted') recordChoiceStat('unchanged', result.retainedChars, variant)
-      else recordChoiceStat('edited', result.retainedChars, variant)
-    } else if (pending && !pending.resolved) {
-      // A suggestion was ready in the composer, but the next real message was
-      // sent without pressing Tab (or the suggestion had been dismissed): one
-      // fully ignored prediction.
+    if (pending && !pending.resolved) {
       pending.resolved = true
-      recordChoiceStat('ignored', 0, pending.variantKey)
+      const isAcceptedOne = Boolean(accepted) && pending.suggestionId === accepted.suggestionId
+      // If the message was accepted from a different suggestion than the one
+      // currently pending (e.g. config changed after Tab), this pending one was
+      // not used: settle it explicitly as ignored instead of orphaning it.
+      if (!isAcceptedOne) recordChoiceStat('ignored', 0, pending.variantKey, pending.day)
+    }
+    if (accepted) {
+      // Always attribute to the frozen snapshot: the variant and day when the
+      // accepted suggestion was produced, not whatever settings are active now.
+      const variant = accepted.variantKey || variantKeyFor()
+      const day = accepted.day || localDayKey(accepted.at || Date.now())
+      if (result.kind === 'accepted') recordChoiceStat('unchanged', result.retainedChars, variant, day)
+      else recordChoiceStat('edited', result.retainedChars, variant, day)
     }
     return result
   }
@@ -1491,13 +1749,30 @@ export function apply(ctx, rawConfig = {}) {
       }
       const st = stateOf(sid)
       st.initialized = true
-      // The next real human message is compared against this accepted text:
-      // identical → accepted unchanged; different → edited. No match → typed.
-      st.lastAccept = { text: body.text, at: Date.now(), suggestionId: body.suggestionId }
       const pending = st.pendingChoice
-      if (pending && (body.suggestionId === undefined || body.suggestionId === null || pending.suggestionId === body.suggestionId)) {
-        pending.accepted = true
+      const idMatches = body.suggestionId === undefined || body.suggestionId === null
+        || (Boolean(pending) && pending.suggestionId === body.suggestionId)
+      const liveText = st.suggestion && pending && st.suggestion.id === pending.suggestionId
+        ? String(st.suggestion.text).replace(/\r\n/g, '\n').trim()
+        : null
+      const textMatches = liveText !== null && String(body.text).replace(/\r\n/g, '\n').trim() === liveText
+      // Only an accept for the suggestion that is actually still live may be
+      // recorded. Late reports (the user already sent a message) or reports
+      // for a different suggestion are dropped instead of lingering and
+      // mislabelling a later manually typed message.
+      if (!pending || pending.resolved || !idMatches || !textMatches) {
+        log('ignored late or unmatched accept report', { sessionId: sid, suggestionId: body.suggestionId ?? null })
+        sendJson(res, 200, { ok: true, ignored: true })
+        return
       }
+      // Freeze the accepted text together with its original experiment bucket
+      // and prediction day. The next real human message is compared against
+      // it: identical → accepted unchanged; different → edited.
+      st.acceptedChoice = {
+        text: body.text, at: Date.now(), suggestionId: pending.suggestionId,
+        variantKey: pending.variantKey, day: pending.day,
+      }
+      pending.accepted = true
       sendJson(res, 200, { ok: true })
     })
 
@@ -1519,7 +1794,7 @@ export function apply(ctx, rawConfig = {}) {
             if (pending && !pending.resolved && !pending.accepted) {
               // Dismissed without ever pressing Tab: count one fully ignored prediction.
               pending.resolved = true
-              recordChoiceStat('ignored', 0, pending.variantKey)
+              recordChoiceStat('ignored', 0, pending.variantKey, pending.day)
             }
             // Keep triedKey: the dismissed exchange must not be re-predicted by
             // the next poll. A new turn/start clears it.
@@ -1543,8 +1818,12 @@ export function apply(ctx, rawConfig = {}) {
         sendJson(res, 400, { ok: false, error: 'action must be "reset"' })
         return
       }
-      resetStats()
-      sendJson(res, 200, { ok: true, ...statsSummary() })
+      const saved = resetStats()
+      if (statsPath && (!saved || !saved.ok)) {
+        sendJson(res, 500, { ok: false, error: 'failed to persist stats reset: ' + (saved?.error || 'unknown error'), persisted: false, ...statsSummary() })
+        return
+      }
+      sendJson(res, 200, { ok: true, persisted: Boolean(saved?.persistent), ...statsSummary() })
     })
 
     route('GET', '/composer-autocomplete/status', async (_req, res) => {

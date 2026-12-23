@@ -63,9 +63,12 @@ window.__ModuleLoader__.load({
       statsCost: '每千次预测成本',
       statsCostUnset: '未填单价',
       statsResolved: '已结算',
+      statsDropped: '已撤销',
       statsSavedUnit: ' 字',
-      statsTokensIn: '输入 tokens',
+      statsTokensIn: '输入 tokens（含缓存）',
       statsTokensOut: '输出 tokens',
+      statsCacheRead: '缓存读',
+      statsCacheWrite: '缓存写',
       statsOutcomeSuccess: '正常预测',
       statsOutcomeAbstain: '主动沉默',
       statsOutcomeTimeout: '超时',
@@ -75,6 +78,8 @@ window.__ModuleLoader__.load({
       statsReset: '清空统计',
       statsResetTitle: '清空所有预测统计（不可恢复）',
       statsError: '统计读取失败：',
+      statsSaveError: '统计写盘失败（仅保存在内存）：',
+      statsCorruptRecovered: '统计文件曾损坏：旧文件已备份，统计已重新开始。',
       statsCostHint: '成本按 token 用量估算；在 cordis.patch.yml 填 priceInputPerM / priceOutputPerM（每百万 token 单价）后生效，默认 0 表示未配置。',
       memoryOn: '长期记忆开',
       memoryOff: '长期记忆关',
@@ -116,9 +121,12 @@ window.__ModuleLoader__.load({
       statsCost: 'Cost / 1,000 predictions',
       statsCostUnset: 'price unset',
       statsResolved: 'resolved',
+      statsDropped: 'withdrawn',
       statsSavedUnit: ' chars',
-      statsTokensIn: 'input tokens',
+      statsTokensIn: 'input tokens (incl. cache)',
       statsTokensOut: 'output tokens',
+      statsCacheRead: 'cache read',
+      statsCacheWrite: 'cache write',
       statsOutcomeSuccess: 'predicted',
       statsOutcomeAbstain: 'abstain',
       statsOutcomeTimeout: 'timeout',
@@ -128,6 +136,8 @@ window.__ModuleLoader__.load({
       statsReset: 'Reset stats',
       statsResetTitle: 'Clear all prediction statistics (cannot be undone)',
       statsError: 'Could not read stats: ',
+      statsSaveError: 'Could not save stats to disk (memory only): ',
+      statsCorruptRecovered: 'The stats file was corrupt: it was backed up and statistics restarted.',
       statsCostHint: 'Cost is estimated from reported token usage. Fill priceInputPerM / priceOutputPerM in cordis.patch.yml (per million tokens); 0 means not configured.',
       memoryOn: 'memory on',
       memoryOff: 'memory off',
@@ -200,9 +210,11 @@ window.__ModuleLoader__.load({
     const suggestions = new Map()      // sessionId -> { id, text }
     const issues = new Map()           // sessionId -> { message } (last prediction failure)
     const mutedIssues = new Map()      // sessionId -> message the user dismissed with Esc
-    const ghostRegistrations = new Map() // sessionId -> disposer from ctx.slots.register
+    const ghostRegistrations = new Map() // sessionId -> { epoch, dispose } from ctx.slots.register
     const ghostDom = new Map()         // sessionId -> { root, actions }
     const runtime = { ctx: null, t: null }
+    let ghostActive = false            // conversation.input.placeholder declaration currently alive
+    let ghostEpoch = 0                 // increments per declaration lifetime
 
     function subscribeEnabled(fn) { enabledListeners.add(fn); return () => enabledListeners.delete(fn) }
     function subscribeSug(fn) { sugListeners.add(fn); return () => sugListeners.delete(fn) }
@@ -248,7 +260,11 @@ window.__ModuleLoader__.load({
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'reset' }),
         })
-        if (!res.ok) throw new Error('HTTP ' + res.status)
+        if (!res.ok) {
+          let message = 'HTTP ' + res.status
+          try { const j = await res.json(); if (j && j.error) message = String(j.error) } catch { /* ignore */ }
+          throw new Error(message)
+        }
         await loadStatsView()
       } catch (error) {
         statsErrorText = String(error?.message || error)
@@ -272,24 +288,43 @@ window.__ModuleLoader__.load({
     }
 
     function disposeGhost(sid) {
-      const dispose = ghostRegistrations.get(sid)
-      if (!dispose) return
+      const entry = ghostRegistrations.get(sid)
+      if (!entry) return
       ghostRegistrations.delete(sid)
-      try { dispose() } catch { /* ignore */ }
+      try { entry.dispose() } catch { /* ignore */ }
     }
 
-    function ensureGhost(sid) {
+    function disposeAllGhosts(epoch = null) {
+      for (const [sid, entry] of [...ghostRegistrations]) {
+        if (epoch !== null && entry.epoch !== epoch) continue
+        ghostRegistrations.delete(sid)
+        try { entry.dispose() } catch { /* ignore */ }
+      }
+    }
+
+    // Reconcile placeholder registrations with sessions that currently have
+    // something to show. Registrations exist only while the slot declaration
+    // is alive (ghostActive, managed via ctx.slots.inject below); when the
+    // declaration collapses and returns, still-needed sessions are registered
+    // again instead of keeping stale no-op disposers.
+    function syncGhosts() {
+      const wanted = new Set([...suggestions.keys(), ...issues.keys()])
+      for (const sid of [...ghostRegistrations.keys()]) {
+        if (!wanted.has(sid)) disposeGhost(sid)
+      }
       const ctx = runtime.ctx
-      if (!ctx || ghostRegistrations.has(sid)) return
-      if (!suggestions.has(sid) && !issues.has(sid)) return
-      // A pure selector bound to this exact session: other sessions keep the
-      // built-in placeholder. The entry is registered only while needed.
-      const select = (owner) => (owner && owner.sessionId === sid ? { sessionId: sid } : null)
-      try {
-        const dispose = ctx.slots.register({ name: 'conversation.input.placeholder', priority: -10, select }, GhostText)
-        ghostRegistrations.set(sid, dispose)
-      } catch (error) {
-        warn('placeholder registration failed', error)
+      if (!ctx || !ghostActive) return
+      for (const sid of wanted) {
+        if (ghostRegistrations.has(sid)) continue
+        // A pure selector bound to this exact session: other sessions keep the
+        // built-in placeholder. The entry is registered only while needed.
+        const select = (owner) => (owner && owner.sessionId === sid ? { sessionId: sid } : null)
+        try {
+          const dispose = ctx.slots.register({ name: 'conversation.input.placeholder', priority: -10, select }, GhostText)
+          ghostRegistrations.set(sid, { epoch: ghostEpoch, dispose })
+        } catch (error) {
+          warn('placeholder registration failed', error)
+        }
       }
     }
 
@@ -299,14 +334,12 @@ window.__ModuleLoader__.load({
       if (next && typeof next.text === 'string' && next.text.trim()) {
         if (prev && prev.id === next.id && prev.text === next.text) return
         suggestions.set(sid, { id: next.id, text: next.text })
-        ensureGhost(sid)
       } else {
         if (!prev) return
         suggestions.delete(sid)
-        if (issues.has(sid)) ensureGhost(sid)
-        else disposeGhost(sid)
       }
       notifySug()
+      syncGhosts()
     }
 
     // Surface a prediction failure in the empty composer (and as a dot on the
@@ -318,28 +351,25 @@ window.__ModuleLoader__.load({
       if (!text) {
         if (!prev) return
         issues.delete(sid)
-        if (suggestions.has(sid)) ensureGhost(sid)
-        else disposeGhost(sid)
         notifySug()
+        syncGhosts()
         return
       }
       if (mutedIssues.get(sid) === text) return
       if (mutedIssues.has(sid)) mutedIssues.delete(sid)
       if (prev && prev.message === text) return
       issues.set(sid, { message: text })
-      ensureGhost(sid)
       notifySug()
+      syncGhosts()
     }
 
     function clearLocalSuggestions() {
       if (suggestions.size === 0 && issues.size === 0) return
-      for (const sid of new Set([...suggestions.keys(), ...issues.keys()])) {
-        suggestions.delete(sid)
-        issues.delete(sid)
-        disposeGhost(sid)
-      }
+      suggestions.clear()
+      issues.clear()
       mutedIssues.clear()
       ghostDom.clear()
+      syncGhosts()
       notifySug()
     }
 
@@ -672,6 +702,13 @@ window.__ModuleLoader__.load({
         } else {
           const outcomes = today.outcomes || {}
           const variants = Array.isArray(liveStats.variants) ? liveStats.variants : []
+          const tokenInfo = today.tokens || {}
+          const cacheRead = tokenInfo.cacheRead || 0
+          const cacheWrite = tokenInfo.cacheWrite || 0
+          const totalInput = (tokenInfo.input || 0) + cacheRead + cacheWrite
+          const tokenLine = t('statsTokensIn') + ' ' + totalInput
+            + (cacheRead || cacheWrite ? ' (' + t('statsCacheRead') + ' ' + cacheRead + ' · ' + t('statsCacheWrite') + ' ' + cacheWrite + ')' : '')
+            + ' · ' + t('statsTokensOut') + ' ' + (tokenInfo.output || 0)
           statsContent = h(React.Fragment, null,
             h('div', {
               className: 'dsh-ca-stats-grid',
@@ -691,9 +728,10 @@ window.__ModuleLoader__.load({
               t('statsOutcomeAbstain') + ' ' + (outcomes.ABSTAIN || 0) + ' · ' +
               t('statsOutcomeTimeout') + ' ' + (outcomes.TIMEOUT || 0) + ' · ' +
               t('statsOutcomeError') + ' ' + (outcomes.ERROR || 0) + ' · ' +
-              t('statsResolved') + ' ' + (today.resolved || 0)),
+              t('statsResolved') + ' ' + (today.resolved || 0) + ' · ' +
+              t('statsDropped') + ' ' + (today.dropped || 0)),
             h('div', { style: { ...mutedText, marginTop: '2px' } },
-              t('statsTokensIn') + ' ' + (today.tokens?.input || 0) + ' · ' + t('statsTokensOut') + ' ' + (today.tokens?.output || 0)),
+              tokenLine),
             h('div', {
               className: 'dsh-ca-stats-variants',
               style: { borderTop: '0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,.25))', marginTop: '12px', paddingTop: '10px', display: 'flex', flexDirection: 'column', gap: '6px' },
@@ -725,10 +763,15 @@ window.__ModuleLoader__.load({
             ),
           )
         }
+        const statsNotes = []
+        if (statsErrorText && today) statsNotes.push(t('statsError') + statsErrorText)
+        if (liveStats && liveStats.storage && liveStats.storage.lastSaveError) statsNotes.push(t('statsSaveError') + liveStats.storage.lastSaveError)
+        if (liveStats && liveStats.storage && liveStats.storage.loadedFromCorrupt) statsNotes.push(t('statsCorruptRecovered'))
         const statsSection = h('section', { className: 'dsh-ca-group dsh-ca-stats-group', style: SETTINGS_STYLE.group },
           h('h3', { className: 'dsh-ca-group-title', style: SETTINGS_STYLE.groupTitle }, t('statsTitle')),
           h('div', { className: 'dsh-ca-card dsh-ca-stats-card', style: SETTINGS_STYLE.card }, statsContent),
-          h('p', { className: 'dsh-ca-note', style: SETTINGS_STYLE.note }, statsErrorText && today ? t('statsError') + statsErrorText : t('statsHint')),
+          ...(statsNotes.length ? [h('p', { key: 'stats-notes', className: 'dsh-ca-note', style: { ...SETTINGS_STYLE.note, color: 'var(--dsw-alias-state-error-primary, #c0392b)' } }, statsNotes.join(' · '))] : []),
+          h('p', { className: 'dsh-ca-note', style: SETTINGS_STYLE.note }, t('statsHint')),
         )
         return h('div', { className: 'dsh-ca-page', style: SETTINGS_STYLE.page },
           h('style', { key: 'css' }, CSS),
@@ -777,13 +820,29 @@ window.__ModuleLoader__.load({
           return () => {
             runtime.ctx = null
             runtime.t = null
-            for (const dispose of [...ghostRegistrations.values()]) { try { dispose() } catch { /* ignore */ } }
+            disposeAllGhosts()
             ghostRegistrations.clear()
             ghostDom.clear()
+            ghostActive = false
             suggestions.clear()
             issues.clear()
             mutedIssues.clear()
             notifySug()
+          }
+        })
+
+        // Dynamic per-session placeholder entries follow the declaration
+        // lifetime of conversation.input.placeholder: registered when needed
+        // while the slot exists, disposed on collapse, and re-registered for
+        // any still-needed session when the declaration comes back.
+        ctx.slots.inject('conversation.input.placeholder', () => {
+          ghostEpoch += 1
+          const epoch = ghostEpoch
+          ghostActive = true
+          syncGhosts()
+          return () => {
+            disposeAllGhosts(epoch)
+            if (ghostEpoch === epoch) ghostActive = false
           }
         })
 

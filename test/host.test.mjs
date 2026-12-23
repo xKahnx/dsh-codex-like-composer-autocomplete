@@ -82,6 +82,7 @@ function makeCtx({ replies = [], delayMs = 0, history = null, historyDelayMs = 0
     },
     webServer: {
       register(def) {
+        if (routes.has(def.path)) throw new Error('duplicate exact route: ' + def.path)
         routes.set(def.path, def.handler)
         return () => routes.delete(def.path)
       },
@@ -938,7 +939,7 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
 
 // ---------- provenance tags: typed / accepted unchanged / edited always drive the prompt labels ----------
 {
-  const c = makeCtx({ replies: ['建议一', '建议二', '建议三', '建议四'] })
+  const c = makeCtx({ replies: ['把刚才的结果整理成表格。', '给表格加粗标题', '原预测：现在开始改风格', '建议四', '建议五'] })
   const disposeC = apply(c.ctx, { provider: 'p', model: 'm', timeoutMs: 2000 })
   const callC = makeCaller(c.routes)
   await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true, contextTurns: 3 } })
@@ -957,27 +958,33 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
     emit({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
     return waitSettled(callC, 'prov')
   }
-  // 1) accepted unchanged
-  r = await callC('/composer-autocomplete/provenance', { method: 'POST', body: { sessionId: 'prov', kind: 'accept', text: '把刚才的结果整理成表格。' } })
+  // Seed a completed turn so a real suggestion is pending before accepting.
+  let settled = await sendTurn('先随便问一句', '好的。')
+  assert.equal(settled.status, 'ready')
+  assert.equal(settled.suggestion.text, '把刚才的结果整理成表格。')
+  // 1) accepted unchanged (suggestionId matches the live pending suggestion)
+  r = await callC('/composer-autocomplete/provenance', { method: 'POST', body: { sessionId: 'prov', kind: 'accept', suggestionId: settled.suggestion.id, text: settled.suggestion.text } })
   assert.equal(r.json.ok, true)
   await sendTurn('把刚才的结果整理成表格。', '整理好了。')
-  let sent = c.calls[0].messages[0].content[0].text
+  let sent = c.calls[1].messages[0].content[0].text
   assert.ok(sent.includes('用户[采纳未改]：把刚才的结果整理成表格。'))
   // 2) typed manually (no accept reported)
   await sendTurn('这次我自己打：再补一列备注。', '已补上备注列。')
-  sent = c.calls[1].messages[0].content[0].text
+  sent = c.calls[2].messages[0].content[0].text
   assert.ok(sent.includes('用户[手打]：这次我自己打：再补一列备注。'))
   assert.ok(sent.includes('用户[采纳未改]：把刚才的结果整理成表格。'), 'previous provenance tags remain in multi-round context')
-  // 3) accepted then edited before sending
-  r = await callC('/composer-autocomplete/provenance', { method: 'POST', body: { sessionId: 'prov', kind: 'accept', text: '原预测：现在开始改风格' } })
+  // 3) accept the pending suggestion, then edit before sending
+  settled = await waitSettled(callC, 'prov')
+  assert.equal(settled.suggestion.text, '原预测：现在开始改风格')
+  r = await callC('/composer-autocomplete/provenance', { method: 'POST', body: { sessionId: 'prov', kind: 'accept', suggestionId: settled.suggestion.id, text: settled.suggestion.text } })
   assert.equal(r.json.ok, true)
   await sendTurn('原预测：现在改成短一点的风格，加个标题。', '已经改好了。')
-  sent = c.calls[2].messages[0].content[0].text
+  sent = c.calls[3].messages[0].content[0].text
   assert.ok(sent.includes('用户[采纳后修改]：⟦原预测：现在改⟧成短一点的风格，加个标题。'), 'retained prediction spans are marked, rewritten parts stay unmarked')
-  // Only the next real user message is compared with lastAccept; a following
+  // Only the next real user message is compared with the frozen accept; a following
   // manual message is typed again.
   await sendTurn('再来一条手打的。', '好的。')
-  sent = c.calls[3].messages[0].content[0].text
+  sent = c.calls[4].messages[0].content[0].text
   assert.ok(sent.includes('用户[手打]：再来一条手打的。'))
   disposeC()
 }
@@ -1307,6 +1314,393 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
     dispose2()
     assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).totals.predictions, 0, 'reset is flushed to disk')
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+// ---------- v0.8.1 P1: wrapped / prefixed NO_PREDICTION never becomes a suggestion ----------
+{
+  const wrapped = [
+    '"NO_PREDICTION"', '“NO_PREDICTION”', "'NO_PREDICTION'", '`NO_PREDICTION`',
+    '**NO_PREDICTION**', '***NO_PREDICTION***', '- NO_PREDICTION', '> NO_PREDICTION',
+    '建议：NO_PREDICTION', '**建议：NO_PREDICTION**', 'Suggestion: NO_PREDICTION',
+    '{"abstain": true, "reason": "done"}', '{"suggestion": null}', '{"abstain":true,"reason":"结束时不该预测"}',
+    '```\n**NO_PREDICTION**\n```',
+  ]
+  for (const raw of wrapped) {
+    const p = parsePrediction(raw)
+    assert.equal(p.abstained, true, 'must abstain for: ' + raw)
+    assert.equal(p.text, '', 'marker text must never survive for: ' + raw)
+  }
+  assert.deepEqual(parsePrediction('继续，把 B 也改掉。'), { text: '继续，把 B 也改掉。', abstained: false })
+  assert.deepEqual(parsePrediction('{"suggestion":"下一步先备份"}'), { text: '下一步先备份', abstained: false })
+  assert.deepEqual(parsePrediction('`把配置备份好`'), { text: '`把配置备份好`', abstained: false }, 'ordinary inline code is not a refusal marker')
+
+  const c = makeCtx({ replies: ['"NO_PREDICTION"'] })
+  const disposeC = apply(c.ctx, { provider: 'p', model: 'm', timeoutMs: 2000 })
+  const callC = makeCaller(c.routes)
+  await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true } })
+  await callC('/composer-autocomplete/suggestion', { query: { sessionId: 'wrap', onOpen: '1' } })
+  await sleep(5)
+  const settled = await turn(callC, c.handlers, 'wrap', '好了，就到这里', '晚安。')
+  assert.equal(settled.status, 'idle')
+  assert.equal(settled.suggestion, null)
+  assert.equal(settled.outcome, 'ABSTAIN')
+  assert.equal(c.calls.length, 1, 'wrapped abstention is not retried on other models')
+  const stats = (await callC('/composer-autocomplete/stats')).json
+  assert.equal(stats.today.outcomes.ABSTAIN, 1)
+  assert.equal(stats.today.outcomes.PREDICTED, 0)
+  disposeC()
+}
+
+// ---------- v0.8.1 P2-1: maxInputChars counts ⟦…⟧ markers; memory block counts its newlines ----------
+{
+  const longA = 'A'.repeat(240)
+  const fragmented = 'AAAx'.repeat(80) // 240 retained A's split into 80 runs -> 160 marker chars per edited round
+  assert.equal(analyzeProvenance(fragmented, longA).segments.filter((s) => s.source === 'predicted').length, 80)
+  const c = makeCtx({ replies: [longA, longA, longA, longA, '最终建议', '收尾建议'] })
+  const disposeC = apply(c.ctx, { provider: 'p', model: 'm', timeoutMs: 2000, maxSuggestionChars: 400, maxInputChars: 3600 })
+  const callC = makeCaller(c.routes)
+  await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true, contextTurns: 5, memory: false } })
+  await callC('/composer-autocomplete/suggestion', { query: { sessionId: 'budget', onOpen: '1', turns: '5', memory: '0' } })
+  await sleep(5)
+  let settled = await turn(callC, c.handlers, 'budget', '开场', '答0')
+  for (let i = 0; i < 4; i += 1) {
+    assert.equal(settled.status, 'ready')
+    assert.equal(settled.suggestion.text, longA)
+    const r = await callC('/composer-autocomplete/provenance', { method: 'POST', body: { sessionId: 'budget', kind: 'accept', suggestionId: settled.suggestion.id, text: settled.suggestion.text } })
+    assert.equal(r.json.ok, true)
+    settled = await turn(callC, c.handlers, 'budget', fragmented, '答' + (i + 1))
+    assert.equal(settled.status, 'ready')
+  }
+  assert.equal(settled.suggestion.text, '最终建议')
+  settled = await turn(callC, c.handlers, 'budget', '好', '好的。')
+  assert.equal(settled.status, 'ready')
+  assert.equal(settled.suggestion.text, '收尾建议')
+  const prompt = c.calls[5].messages[0].content[0].text
+  assert.ok(prompt.includes('用户[采纳后修改]'))
+  assert.ok(Array.from(prompt).length <= 3600, `prompt with markers must stay <= maxInputChars, got ${Array.from(prompt).length}`)
+  disposeC()
+
+  // When retained-span markers fit within a budget, they are present and counted.
+  const c2 = makeCtx({ replies: ['A'.repeat(60), '第二轮建议', '最终建议'] })
+  const disposeC2 = apply(c2.ctx, { provider: 'p', model: 'm', timeoutMs: 2000, maxSuggestionChars: 400, maxInputChars: 600 })
+  const callC2 = makeCaller(c2.routes)
+  await callC2('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true, contextTurns: 2, memory: false } })
+  await callC2('/composer-autocomplete/suggestion', { query: { sessionId: 'budget-mark', onOpen: '1', turns: '2', memory: '0' } })
+  await sleep(5)
+  let s2 = await turn(callC2, c2.handlers, 'budget-mark', '开场', '答0')
+  assert.equal(s2.status, 'ready')
+  const r2 = await callC2('/composer-autocomplete/provenance', { method: 'POST', body: { sessionId: 'budget-mark', kind: 'accept', suggestionId: s2.suggestion.id, text: s2.suggestion.text } })
+  assert.equal(r2.json.ok, true)
+  s2 = await turn(callC2, c2.handlers, 'budget-mark', 'AAAx'.repeat(20), '答1')
+  assert.equal(s2.status, 'ready')
+  s2 = await turn(callC2, c2.handlers, 'budget-mark', '好', '好的。')
+  assert.equal(s2.status, 'ready')
+  const prompt2 = c2.calls[2].messages[0].content[0].text
+  assert.ok(prompt2.includes('⟦'), 'markers are used when the marked text fits its share')
+  assert.ok(Array.from(prompt2).length <= 600, `marked prompt must count markers toward maxInputChars=600, got ${Array.from(prompt2).length}`)
+  disposeC2()
+}
+
+// ---------- v0.8.1 P3-1: long-term memory keeps ⟦…⟧ markers and stays within memoryChars including newlines ----------
+{
+  const c = makeCtx({ replies: ['把风格改短一点。', '下一轮建议', '第三轮建议'] })
+  const disposeC = apply(c.ctx, { provider: 'p', model: 'm', timeoutMs: 2000, memory: true, memoryChars: 1600, contextTurns: 1 })
+  const callC = makeCaller(c.routes)
+  await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true, contextTurns: 1, memory: true } })
+  await callC('/composer-autocomplete/suggestion', { query: { sessionId: 'memmark', onOpen: '1', turns: '1', memory: '1' } })
+  await sleep(5)
+  let settled = await turn(callC, c.handlers, 'memmark', '先开始', '好。')
+  assert.equal(settled.status, 'ready')
+  assert.equal(settled.suggestion.text, '把风格改短一点。')
+  const r = await callC('/composer-autocomplete/provenance', { method: 'POST', body: { sessionId: 'memmark', kind: 'accept', suggestionId: settled.suggestion.id, text: settled.suggestion.text } })
+  assert.equal(r.json.ok, true)
+  settled = await turn(callC, c.handlers, 'memmark', '把风格改短一点，再加个标题。', '已改。')
+  assert.equal(settled.status, 'ready')
+  settled = await turn(callC, c.handlers, 'memmark', '再来一句手打的。', '好的。')
+  assert.equal(settled.status, 'ready')
+  const prompt = c.calls[c.calls.length - 1].messages[0].content[0].text
+  assert.ok(prompt.includes('【更早的长期记忆'))
+  const memLine = prompt.split('\n').find((line) => line.startsWith('- 用户[采纳后修改]：'))
+  assert.ok(memLine, 'edited round appears in memory with its provenance label')
+  assert.ok(memLine.includes('⟦把风格改短一点⟧'), 'memory keeps the retained prediction markers: ' + memLine)
+  const recentIdx = prompt.indexOf('\n【最近')
+  assert.ok(recentIdx > 0)
+  const memCharsActual = Array.from(prompt.slice(0, recentIdx)).length
+  assert.ok(memCharsActual <= 1600, `memory block incl newlines must be <= memoryChars, got ${memCharsActual}`)
+  assert.ok(Array.from(prompt).length <= 1600 + 3600, 'memory block + recent part stays within the combined budget')
+  disposeC()
+}
+
+// ---------- v0.8.1 P2-2: known session model is tried before the catalog; a hanging catalog respects the timeout ----------
+{
+  const c = makeCtx({ replies: ['会话模型直接成功。'] })
+  c.ctx.llm.listProviders = async () => [{ id: 'p', name: 'P' }]
+  c.ctx.llm.listModels = () => new Promise(() => {}) // would hang forever if awaited
+  const disposeC = apply(c.ctx, { provider: 'auto', model: 'auto', timeoutMs: 300 })
+  const callC = makeCaller(c.routes)
+  await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true } })
+  await callC('/composer-autocomplete/suggestion', { query: { sessionId: 'known', onOpen: '1' } })
+  await sleep(5)
+  const s = { id: 'known' }
+  const emit = (event) => c.handlers.get('session/event')(s, event)
+  emit({ type: 'model/selection', data: { provider: 'local', model: 'local-chat' } })
+  emit({ type: 'turn/start', data: { turn: 1 } })
+  emit({ type: 'user/message', data: { content: [{ type: 'text', text: '问' }], source: { kind: 'user' } } })
+  emit({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '答' }] } } })
+  emit({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  let settled = await waitSettled(callC, 'known', { timeoutMs: 1000 })
+  assert.equal(settled.status, 'ready', 'a known session model must not wait for the catalog: ' + JSON.stringify(settled))
+  assert.equal(settled.outcome, 'PREDICTED')
+  assert.equal(c.calls.length, 1)
+  assert.equal(c.calls[0].model, 'local-chat')
+  disposeC()
+
+  // No known candidate, catalog never resolves -> the prediction settles as TIMEOUT near timeoutMs, not after catalog hangs.
+  const c2 = makeCtx({})
+  c2.ctx.llm.listProviders = async () => [{ id: 'p', name: 'P' }]
+  c2.ctx.llm.listModels = () => new Promise(() => {})
+  const disposeC2 = apply(c2.ctx, { provider: 'auto', model: 'auto', timeoutMs: 100 })
+  const callC2 = makeCaller(c2.routes)
+  await callC2('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true } })
+  await callC2('/composer-autocomplete/suggestion', { query: { sessionId: 'hang', onOpen: '1' } })
+  await sleep(5)
+  const started = Date.now()
+  settled = await turn(callC2, c2.handlers, 'hang', '问', '答')
+  const elapsed = Date.now() - started
+  assert.equal(settled.status, 'error')
+  assert.equal(settled.outcome, 'TIMEOUT')
+  assert.ok(/timed out/i.test(settled.error))
+  assert.ok(elapsed < 800, `hanging catalog should settle near timeoutMs=100, took ${elapsed}ms`)
+  assert.equal(c2.calls.length, 0)
+  const stats2 = (await callC2('/composer-autocomplete/stats')).json
+  assert.equal(stats2.today.outcomes.TIMEOUT, 1)
+  disposeC2()
+}
+
+// ---------- v0.8.1 P2-3: config change after accept keeps the original bucket/day and settles the new pending ----------
+{
+  const c = makeCtx({ replies: ['ABC', 'DEF', 'GHI', 'JKL'] })
+  const disposeC = apply(c.ctx, { provider: 'p', model: 'm', timeoutMs: 2000 })
+  const callC = makeCaller(c.routes)
+  await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true, contextTurns: 1, memory: false } })
+  await callC('/composer-autocomplete/suggestion', { query: { sessionId: 'attr', onOpen: '1', turns: '1', memory: '0' } })
+  await sleep(5)
+  const s = { id: 'attr' }
+  const emit = (event) => c.handlers.get('session/event')(s, event)
+  const send = async (user, assistant) => {
+    emit({ type: 'turn/start', data: { turn: 1 } })
+    emit({ type: 'user/message', data: { content: [{ type: 'text', text: user }], source: { kind: 'user' } } })
+    emit({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: assistant }] } } })
+    emit({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+    return waitSettled(callC, 'attr')
+  }
+  let settled = await send('第一问', '答一')
+  assert.equal(settled.suggestion.text, 'ABC')
+  const s0 = settled.suggestion
+  let r = await callC('/composer-autocomplete/provenance', { method: 'POST', body: { sessionId: 'attr', kind: 'accept', suggestionId: s0.id, text: s0.text } })
+  assert.equal(r.json.ok, true)
+  // Change depth while the accepted draft is untouched; clearAll withdraws the old pending but the frozen accept survives.
+  await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, contextTurns: 3 } })
+  settled = await waitSettled(callC, 'attr')
+  assert.equal(settled.status, 'ready')
+  assert.equal(settled.suggestion.text, 'DEF')
+  // Send the accepted ABC: it belongs to turns=1, while the newly generated DEF (turns=3) is explicitly ignored.
+  settled = await send('ABC', '答二')
+  assert.equal(settled.status, 'ready')
+  assert.equal(settled.suggestion.text, 'GHI')
+  let stats = (await callC('/composer-autocomplete/stats')).json
+  const v1 = stats.variants.find((v) => v.key === 'turns=1;memory=off;prompt=V2.2')
+  const v3 = stats.variants.find((v) => v.key === 'turns=3;memory=off;prompt=V2.2')
+  assert.ok(v1 && v3)
+  assert.equal(v1.predictions, 1)
+  assert.equal(v1.acceptedUnchanged, 1, 'ABC was produced under turns=1 and must be credited there')
+  assert.equal(v1.resolved, 1)
+  assert.equal(v1.ignored, 0)
+  assert.equal(v3.predictions, 2, 'DEF (ignored when ABC was sent) and GHI (pending)')
+  assert.equal(v3.acceptedUnchanged, 0, 'the old accept must not leak into the new turns=3 bucket')
+  assert.equal(v3.ignored, 1)
+  assert.equal(v3.resolved, 1)
+  assert.equal(stats.totals.dropped, 0)
+  // Changing memory now withdraws the unaccepted GHI: counted as dropped, not as ignored and not left dangling.
+  await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, memory: true } })
+  stats = (await callC('/composer-autocomplete/stats')).json
+  const v3off = stats.variants.find((v) => v.key === 'turns=3;memory=off;prompt=V2.2')
+  assert.equal(v3off.dropped, 1)
+  assert.equal(v3off.ignored, 1, 'dropped is excluded from the accepted/edited/ignored denominator')
+  assert.equal(v3off.resolved, 1)
+  disposeC()
+}
+
+// ---------- v0.8.1 P2-4: a late or mismatched accept report is discarded and cannot poison the next message ----------
+{
+  const c = makeCtx({ replies: ['第一条建议', '第二条建议', '第三条建议', '第四条建议'] })
+  const disposeC = apply(c.ctx, { provider: 'p', model: 'm', timeoutMs: 2000 })
+  const callC = makeCaller(c.routes)
+  await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true, contextTurns: 3, memory: false } })
+  await callC('/composer-autocomplete/suggestion', { query: { sessionId: 'race', onOpen: '1', turns: '3', memory: '0' } })
+  await sleep(5)
+  const s = { id: 'race' }
+  const emit = (event) => c.handlers.get('session/event')(s, event)
+  const send = async (user, assistant) => {
+    emit({ type: 'turn/start', data: { turn: 1 } })
+    emit({ type: 'user/message', data: { content: [{ type: 'text', text: user }], source: { kind: 'user' } } })
+    emit({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: assistant }] } } })
+    emit({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+    return waitSettled(callC, 'race')
+  }
+  let settled = await send('开场', '答0')
+  assert.equal(settled.suggestion.text, '第一条建议')
+  const s0 = settled.suggestion
+  // Race: the message is committed before the accept report arrives (Tab then Enter fast). It is 'typed' for now.
+  settled = await send(s0.text, '答一')
+  assert.equal(settled.suggestion.text, '第二条建议')
+  const s1 = settled.suggestion
+  // Late accept for the already-consumed s0 -> silently ignored (not stored for the next message).
+  let r = await callC('/composer-autocomplete/provenance', { method: 'POST', body: { sessionId: 'race', kind: 'accept', suggestionId: s0.id, text: s0.text } })
+  assert.equal(r.json.ok, true)
+  assert.equal(r.json.ignored, true)
+  // Even without a suggestionId, a report whose text does not match the currently live suggestion is ignored.
+  r = await callC('/composer-autocomplete/provenance', { method: 'POST', body: { sessionId: 'race', kind: 'accept', text: s0.text } })
+  assert.equal(r.json.ok, true)
+  assert.equal(r.json.ignored, true)
+  // Next message is a fully manual one; the late accepts must not label it 采纳后修改.
+  settled = await send('完全手打的一句话', '答二')
+  assert.equal(settled.status, 'ready')
+  assert.equal(settled.suggestion.text, '第三条建议')
+  const s2 = settled.suggestion
+  const lastPrompt = c.calls[c.calls.length - 1].messages[0].content[0].text
+  assert.ok(c.calls[1].messages[0].content[0].text.includes('用户[手打]：第一条建议'), 'the raced message is typed, not accepted')
+  assert.ok(lastPrompt.includes('用户[手打]：完全手打的一句话'), 'a late accept must not poison the next manual message')
+  assert.ok(!lastPrompt.includes('用户[采纳后修改]'))
+  let stats = (await callC('/composer-autocomplete/stats')).json
+  assert.equal(stats.today.acceptedUnchanged, 0)
+  assert.equal(stats.today.acceptedEdited, 0)
+  assert.equal(stats.today.ignored, 2, 's0 (raced) and s1 were both ignored; s2 is still pending')
+  // A genuine accept for the live suggestion still works afterwards.
+  r = await callC('/composer-autocomplete/provenance', { method: 'POST', body: { sessionId: 'race', kind: 'accept', suggestionId: s2.id, text: s2.text } })
+  assert.equal(r.json.ok, true)
+  assert.ok(!r.json.ignored)
+  settled = await send('第三条建议，再润色一下。', '答三')
+  assert.equal(settled.status, 'ready')
+  const editedPrompt = c.calls[c.calls.length - 1].messages[0].content[0].text
+  assert.ok(editedPrompt.includes('用户[采纳后修改]：⟦第三条建议⟧，再润色一下。'), 'a genuine accept still classifies the edited message')
+  stats = (await callC('/composer-autocomplete/stats')).json
+  assert.equal(stats.today.acceptedEdited, 1, 'only the genuine s2 accept resolves as edited')
+  assert.equal(stats.today.ignored, 2, 's0 and s1 stay ignored')
+  disposeC()
+}
+
+// ---------- v0.8.1 P2-5: save failures are surfaced; corrupt files are backed up; unknown variant keys are ignored ----------
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-ca-fix-'))
+  try {
+    // corrupt stats file -> renamed to .corrupt-* backup before new stats are written
+    const file = path.join(dir, 'stats.json')
+    const corrupt = '{broken json'
+    fs.writeFileSync(file, corrupt)
+    const c = makeCtx({ replies: ['一条建议'] })
+    const dispose = applyHost(c.ctx, { statsFile: file, provider: 'p', model: 'm', timeoutMs: 2000 })
+    const call = makeCaller(c.routes)
+    let stats = (await call('/composer-autocomplete/stats')).json
+    assert.equal(stats.storage.loadedFromCorrupt, true)
+    assert.equal(stats.storage.corruptBackupCreated, true)
+    assert.equal(stats.totals.predictions, 0)
+    const backups = fs.readdirSync(dir).filter((n) => n.includes('.corrupt-'))
+    assert.equal(backups.length, 1, 'corrupt file is preserved as a backup')
+    assert.equal(fs.readFileSync(path.join(dir, backups[0]), 'utf8'), corrupt)
+    await call('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true } })
+    await call('/composer-autocomplete/suggestion', { query: { sessionId: 'corrupt', onOpen: '1' } })
+    await sleep(5)
+    let settled = await turn(call, c.handlers, 'corrupt', '问', '答')
+    assert.equal(settled.status, 'ready')
+    dispose()
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+    assert.equal(parsed.totals.predictions, 1, 'fresh stats are saved after the corrupt file was backed up')
+
+    // unwritable path: reset must report failure (non-2xx, ok:false, persisted:false) and /stats exposes lastSaveError
+    const blocker = path.join(dir, 'blocker')
+    fs.writeFileSync(blocker, 'not a directory')
+    const badFile = path.join(blocker, 'stats.json')
+    const c2 = makeCtx({ replies: ['好的。'] })
+    const dispose2 = applyHost(c2.ctx, { statsFile: badFile, provider: 'p', model: 'm', timeoutMs: 2000 })
+    const call2 = makeCaller(c2.routes)
+    await call2('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true } })
+    await call2('/composer-autocomplete/suggestion', { query: { sessionId: 'bad', onOpen: '1' } })
+    await sleep(5)
+    settled = await turn(call2, c2.handlers, 'bad', '问', '答')
+    assert.equal(settled.status, 'ready')
+    const reset = await call2('/composer-autocomplete/stats/reset', { method: 'POST', body: { action: 'reset' } })
+    assert.equal(reset.code, 500)
+    assert.equal(reset.json.ok, false)
+    assert.equal(reset.json.persisted, false)
+    assert.ok(/failed to persist/i.test(reset.json.error))
+    const badStats = (await call2('/composer-autocomplete/stats')).json
+    assert.equal(badStats.storage.persistent, true)
+    assert.ok(badStats.storage.lastSaveError, 'lastSaveError is exposed by /stats')
+    assert.equal(badStats.totals.predictions, 0, 'the in-memory reset still happened')
+    dispose2()
+
+    // tampered variant keys (__proto__, unknown keys) are not loaded or echoed
+    const protoFile = path.join(dir, 'proto.json')
+    fs.writeFileSync(protoFile, JSON.stringify({
+      version: 1, updatedAt: 1, totals: { predictions: 2 }, days: {},
+      variants: { '__proto__': { predictions: 9 }, 'evil key': { predictions: 9 }, 'turns=1;memory=off;prompt=V2.2': { predictions: 3 } },
+    }))
+    const c3 = makeCtx()
+    const dispose3 = applyHost(c3.ctx, { statsFile: protoFile, provider: 'p', model: 'm' })
+    const call3 = makeCaller(c3.routes)
+    const ps = (await call3('/composer-autocomplete/stats')).json
+    assert.equal(ps.totals.predictions, 2)
+    assert.equal(ps.variants.length, 1)
+    assert.equal(ps.variants[0].key, 'turns=1;memory=off;prompt=V2.2')
+    assert.equal(ps.variants[0].predictions, 3)
+    dispose3()
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+// ---------- v0.8.1 P3-2: accepts are booked to the prediction day across midnight ----------
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-ca-day-'))
+  const file = path.join(dir, 'cross.json')
+  const realNow = Date.now
+  let now = new Date(2026, 11, 23, 23, 59, 50).getTime()
+  Date.now = () => now
+  try {
+    const c = makeCtx({ replies: ['跨日建议。', '下一轮建议。'] })
+    const dispose = applyHost(c.ctx, { statsFile: file, provider: 'p', model: 'm', timeoutMs: 2000 })
+    const call = makeCaller(c.routes)
+    await call('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true, contextTurns: 1, memory: false } })
+    await call('/composer-autocomplete/suggestion', { query: { sessionId: 'mid', onOpen: '1' } })
+    await sleep(5)
+    let settled = await turn(call, c.handlers, 'mid', '跨日前的问题', '答一')
+    assert.equal(settled.status, 'ready')
+    assert.equal(settled.suggestion.text, '跨日建议。')
+    const r = await call('/composer-autocomplete/provenance', { method: 'POST', body: { sessionId: 'mid', kind: 'accept', suggestionId: settled.suggestion.id, text: settled.suggestion.text } })
+    assert.equal(r.json.ok, true)
+    now = new Date(2026, 11, 24, 0, 0, 10).getTime()
+    settled = await turn(call, c.handlers, 'mid', '跨日建议。', '答二')
+    assert.equal(settled.status, 'ready')
+    const stats = (await call('/composer-autocomplete/stats')).json
+    assert.equal(stats.today.date, '2026-12-24')
+    assert.equal(stats.today.predictions, 1, 'only the prediction generated after midnight belongs to Dec 24')
+    assert.equal(stats.today.acceptedUnchanged, 0, 'the accept of the Dec 23 suggestion is booked on its prediction day')
+    assert.equal(stats.today.resolved, 0)
+    assert.equal(stats.totals.predictions, 2)
+    assert.equal(stats.totals.acceptedUnchanged, 1)
+    dispose()
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'))
+    assert.equal(saved.days['2026-12-23'].predictions, 1)
+    assert.equal(saved.days['2026-12-23'].acceptedUnchanged, 1)
+    assert.equal(saved.days['2026-12-23'].acceptedUnchanged + saved.days['2026-12-23'].acceptedEdited + saved.days['2026-12-23'].ignored, 1)
+    assert.equal(saved.days['2026-12-24'].predictions, 1)
+    assert.equal(saved.days['2026-12-24'].acceptedUnchanged, 0)
+    assert.equal(saved.days['2026-12-24'].acceptedUnchanged + saved.days['2026-12-24'].acceptedEdited + saved.days['2026-12-24'].ignored, 0)
+  } finally {
+    Date.now = realNow
     fs.rmSync(dir, { recursive: true, force: true })
   }
 }
