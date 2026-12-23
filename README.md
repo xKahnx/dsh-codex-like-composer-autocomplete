@@ -260,6 +260,10 @@ dsh-codex-like-composer-autocomplete/
 
 </details>
 
+## 🌟 来源
+
+部分改动来源于一次 **ChatGPT 文本预测测试** 实验——让 ChatGPT 参与“猜下一句”的对照与提示词评审，其中关于职责范围、拒绝填入、区分稳定习惯与临时格式、优先学习手打内容等讨论，被吸收进了这个插件。感谢那次实验里的对照与评审。
+
 ## 📄 License
 
 [MIT](./LICENSE) © xKahnx · 欢迎提 Issue / PR，也欢迎拿去改。

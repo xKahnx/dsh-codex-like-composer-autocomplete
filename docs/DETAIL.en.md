@@ -14,3 +14,5 @@
 Only the latest N completed human/assistant rounds' plain text (N = your chosen context depth) is sent to the finally selected model; suggestions are never written to session logs. Each session's first open per DSH run makes one extra model call. Full install, configuration and privacy notes are in `README.md` in the project folder.
 
 **First run:** the master switch is off by default; turning it on makes one extra helper-model call per completed reply, adding a small cost to your usage. Leave the switches as they are for now if you like — all three can be changed here or in Settings → Autocomplete at any time.
+
+Some changes grew out of a ChatGPT text-prediction test experiment, from its comparisons and prompt reviews.

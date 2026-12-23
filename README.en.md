@@ -195,6 +195,10 @@ npm test
 
 Architecture, event rules and HTTP routes: [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) (Chinese).
 
+## 🌟 Origin
+
+Some changes grew out of a **ChatGPT text-prediction test** — an experiment in which ChatGPT took part in "guess the next line" comparisons and prompt reviews. The discussion there about scope of responsibility, abstention, separating stable habits from temporary formats, and preferring typed text as the voice sample fed into this plugin.
+
 ## 📄 License
 
 [MIT](./LICENSE) © xKahnx
