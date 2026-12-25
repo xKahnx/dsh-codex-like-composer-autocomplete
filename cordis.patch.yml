@@ -13,10 +13,10 @@
         maxOutputTokens: 512
         maxSuggestionChars: 120
         maxInputChars: 3600
-        contextTurns: 1
-        memory: false
-        memoryChars: 1600
-        memoryRounds: 30
+        contextTurns: 3
+        memory: true
+        memoryChars: 600
+        memoryRounds: 6
         timeoutMs: 25000
         # 预测质量统计默认写入 ~/.dsh/composer-autocomplete-stats.json；设 statsFile: false 可只保留在内存。
         # 成本估算单价（每百万 token）；默认 0 表示不估算金额，只记录实际 token 用量。

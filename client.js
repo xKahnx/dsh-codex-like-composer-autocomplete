@@ -32,7 +32,7 @@ window.__ModuleLoader__.load({
 
     const ZH = {
       toggleLabel: '自动补全',
-      toggleOffTitle: '自动补全：关（点击开启；开启后每轮回复结束会额外调用一次模型预测下一句；还可选在打开会话时预测）',
+      toggleOffTitle: '自动补全：关（点击开启；每轮回复结束会额外进行一次预测，失败时最多尝试 4 个候选模型；还可选在打开会话时预测）',
       toggleOnTitle: '自动补全：开（空输入框里的灰色字就是建议；每个会话各自保留自己的建议；Tab 采纳，Esc 忽略；草稿删空会重现，发送或新一轮后才作废；点击关闭）',
       toggleOnAria: '自动补全已开启，点击关闭',
       toggleOffAria: '自动补全已关闭，点击开启',
@@ -40,17 +40,17 @@ window.__ModuleLoader__.load({
       settingsTitle: '自动补全',
       settingsGroup: '个性化',
       settingsEnableLabel: '启用自动补全',
-      settingsEnableDesc: '与输入框工具栏里的 ✨ 按钮是同一个开关。开启后，每轮助手回复结束时会额外调用一次模型预测下一句（“打开会话时预测”由下方单独控制）。',
+      settingsEnableDesc: '与输入框工具栏里的 ✨ 按钮是同一个开关。开启后，每轮助手回复结束时会额外进行一次预测，失败时最多尝试 4 个候选模型（“打开会话时预测”由下方单独控制）。',
       settingsEscLabel: '按 Esc 忽略建议',
       settingsEscDesc: '开启：灰字显示时按 Esc 立即销毁本轮建议，下一轮才重新预测。关闭：Esc 不处理自动补全，建议只在本轮发送消息或关闭开关时失效（更接近 Codex 的行为）。',
       settingsOpenLabel: '打开会话时自动补全',
       settingsOpenDesc: '开启：首次打开一个新会话或旧会话（包括重启 DSH 之后）时，读取该会话最近的已完成对话并预测一次，每个会话各自独立。关闭：只在每轮助手回复结束后预测。',
       settingsTurnsLabel: '上下文轮数',
-      settingsTurnsDesc: '预测时带上最近几轮完整的「你问 + 助手答」。越多越能结合前文揣测你的想法，但每次发送的输入更长、费用更高；可选 1–5 轮，默认 1 轮，总字数仍受 maxInputChars 限制。',
+      settingsTurnsDesc: '预测时带上最近几轮完整的「你问 + 助手答」。轮数多会提供更多背景，也可能增加费用，未必猜得更准；可选 1–5 轮，默认 3 轮，总字数仍受 maxInputChars 限制。',
       turnUnit: '轮',
-      settingsMemoryLabel: '长期记忆（压缩早期对话）',
-      settingsMemoryDesc: '开启：除了最近 N 轮原文，还会把更早的对话压缩成「用户原话 + 助手回复摘要」放在提示词前，最多回看前 30 轮（默认额外最多 1600 字）。能记住更早提过的要求，但会增加输入费用。默认关，想试再开。',
-      settingsNote: '设置即时生效，保存在当前浏览器的本地存储里。',
+      settingsMemoryLabel: '短记忆（本会话早期摘要）',
+      settingsMemoryDesc: '默认开启。在最近几轮之前，再回看本会话最多 6 轮，摘要共 600 字以内。优先保留用户原话，长文截取首尾。摘要在本地提取，无需额外调用模型，但会增加预测时的输入用量。',
+      settingsNote: '设置保存在当前浏览器。连接同一宿主的窗口会同步预测设置。',
       statsTitle: '预测质量（今日）',
       statsHint: '只记录数字指标，不保存提示词、建议原文或聊天内容。',
       statsPredictions: '预测次数',
@@ -73,7 +73,7 @@ window.__ModuleLoader__.load({
       statsOutcomeAbstain: '主动沉默',
       statsOutcomeTimeout: '超时',
       statsOutcomeError: '错误',
-      statsVariants: '对照分组（轮数 · 长期记忆 · 提示词版本）',
+      statsVariants: '对照分组（轮数 · 短记忆 · 提示词版本）',
       statsNoVariants: '暂无数据：开启自动补全并完成几轮对话后，这里会出现统计。',
       statsReset: '清空统计',
       statsResetTitle: '清空所有预测统计（不可恢复）',
@@ -81,8 +81,8 @@ window.__ModuleLoader__.load({
       statsSaveError: '统计写盘失败（仅保存在内存）：',
       statsCorruptRecovered: '统计文件曾损坏：旧文件已备份，统计已重新开始。',
       statsCostHint: '成本按 token 用量估算；在 cordis.patch.yml 填 priceInputPerM / priceOutputPerM（每百万 token 单价）后生效，默认 0 表示未配置。',
-      memoryOn: '长期记忆开',
-      memoryOff: '长期记忆关',
+      memoryOn: '短记忆开',
+      memoryOff: '短记忆关',
       variantTurns: '轮数',
       switchOn: '已开启',
       switchOff: '已关闭',
@@ -90,7 +90,7 @@ window.__ModuleLoader__.load({
     }
     const EN = {
       toggleLabel: 'Autocomplete',
-      toggleOffTitle: 'Autocomplete: off (click to enable; each finished reply makes one extra helper-model call to predict your next message; optionally also when opening a session)',
+      toggleOffTitle: 'Autocomplete: off (click to enable; each finished reply triggers one prediction, with up to 4 candidate models tried on failure; optionally also when opening a session)',
       toggleOnTitle: 'Autocomplete: on (grey text in the empty composer is the suggestion; each session keeps its own suggestion; Tab accepts, Esc dismisses; clearing the draft brings it back; it ends on send/next turn; click to turn off)',
       toggleOnAria: 'Autocomplete is on, click to turn off',
       toggleOffAria: 'Autocomplete is off, click to turn on',
@@ -98,17 +98,17 @@ window.__ModuleLoader__.load({
       settingsTitle: 'Autocomplete',
       settingsGroup: 'Personalization',
       settingsEnableLabel: 'Enable autocomplete',
-      settingsEnableDesc: 'The same switch as the ✨ button in the composer toolbar. When on, each finished assistant reply makes one extra helper-model call to predict your next message (predicting on session open is controlled separately below).',
+      settingsEnableDesc: 'The same switch as the ✨ button in the composer toolbar. When on, each finished assistant reply triggers one prediction, with up to 4 candidate models tried on failure (predicting on session open is controlled separately below).',
       settingsEscLabel: 'Esc dismisses the suggestion',
       settingsEscDesc: 'On: pressing Esc while the ghost suggestion is visible immediately discards it for this round. Off: Esc is left alone; the suggestion only ends when this turn is sent or the toggle is turned off (closer to Codex).',
       settingsOpenLabel: 'Predict when opening a session',
       settingsOpenDesc: 'On: the first time a new or past session is opened (including after restarting DSH), its recent completed exchange(s) are read and predicted once; each session keeps its own suggestion. Off: predict only after each completed assistant reply.',
       settingsTurnsLabel: 'Context rounds',
-      settingsTurnsDesc: 'How many recent completed rounds (your prompt + the assistant reply) are sent when predicting. More rounds give better context but cost more input tokens; choose 1–5, default 1. Total input stays capped by maxInputChars.',
+      settingsTurnsDesc: 'How many recent completed rounds (your prompt + the assistant reply) are sent when predicting. More rounds can cost more without improving accuracy; choose 1–5, default 3. Total input stays capped by maxInputChars.',
       turnUnit: '',
-      settingsMemoryLabel: 'Long-term memory (compressed)',
-      settingsMemoryDesc: 'On: besides the recent N full rounds, older conversations are compressed into "your own words + a short assistant gist" and placed before them — looking back up to 30 earlier rounds, with an extra cap of memoryChars (default 1600). Recalls earlier requirements but adds input cost. Off by default.',
-      settingsNote: 'Changes apply immediately and are stored in this browser’s local storage.',
+      settingsMemoryLabel: 'Short-term memory (earlier rounds in this session)',
+      settingsMemoryDesc: 'On by default. Includes up to 6 earlier rounds from this session before the recent rounds, capped at 600 characters in total. Your own words take priority. Long passages keep the beginning and end. The summary is extracted locally without an extra model call, but adds input tokens to the prediction.',
+      settingsNote: 'Settings are saved in this browser. Windows connected to the same host share prediction settings.',
       statsTitle: 'Prediction quality (today)',
       statsHint: 'Numeric metrics only — prompts, suggestions and chat text are never stored in stats.',
       statsPredictions: 'Predictions',
@@ -181,33 +181,51 @@ window.__ModuleLoader__.load({
 
     let enabled = readEnabled()
     let sugRevision = 0
+    const MIGRATE_LEGACY_CONTEXT = false
+    const CONTEXT_VERSION = 1
+    const DEFAULT_TURNS = 3
     function normalizeTurns(value) {
       const n = Number(value)
-      return Number.isInteger(n) && n >= 1 && n <= 5 ? n : 1
+      return Number.isInteger(n) && n >= 1 && n <= 5 ? n : DEFAULT_TURNS
     }
-    function loadPrefs() {
-      const fallback = { escDismiss: true, openSession: true, contextTurns: 1, memory: false }
+    function loadPrefs(migrate = false) {
+      const defaults = { escDismiss: true, openSession: true, contextTurns: DEFAULT_TURNS, memory: true, contextVersion: CONTEXT_VERSION }
+      let saved
       try {
-        const raw = window.localStorage.getItem(PREFS_KEY)
-        if (!raw) return fallback
-        const parsed = JSON.parse(raw)
-        return {
-          escDismiss: typeof parsed?.escDismiss === 'boolean' ? parsed.escDismiss : true,
-          openSession: typeof parsed?.openSession === 'boolean' ? parsed.openSession : true,
-          contextTurns: normalizeTurns(parsed?.contextTurns),
-          memory: typeof parsed?.memory === 'boolean' ? parsed.memory : false,
-        }
-      } catch { return fallback }
+        saved = JSON.parse(window.localStorage.getItem(PREFS_KEY))
+      } catch { return defaults }
+      if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return defaults
+      const version = Number.isInteger(saved.contextVersion) ? saved.contextVersion : 0
+      const upgrade = migrate && version < CONTEXT_VERSION
+      const result = {
+        escDismiss: typeof saved.escDismiss === 'boolean' ? saved.escDismiss : true,
+        openSession: typeof saved.openSession === 'boolean' ? saved.openSession : true,
+        contextTurns: upgrade ? DEFAULT_TURNS : normalizeTurns(saved.contextTurns),
+        memory: upgrade || typeof saved.memory !== 'boolean' ? true : saved.memory,
+        contextVersion: Math.max(version, CONTEXT_VERSION),
+      }
+      // One atomic write on first load only. Storage listeners never run the migration.
+      if (upgrade) {
+        try { window.localStorage.setItem(PREFS_KEY, JSON.stringify({ ...saved, ...result })) } catch { /* storage unavailable */ }
+      }
+      return result
     }
-    let prefs = loadPrefs()
-    let prefsRevision = 0
+    let prefs = loadPrefs(MIGRATE_LEGACY_CONTEXT)
+    const POLL_MS = 650
+    const MAX_AGE_MS = 5000
+    let settingsEpoch = ''
+    let settingsRevision = -1
+    let settingsGeneration = 0
+    let writing = null
+    const pollOwners = new Map()
+    const dismissed = new Map() // latest rejected suggestion id for each session
     const enabledListeners = new Set()
     const sugListeners = new Set()
     const prefsListeners = new Set()
     const statsListeners = new Set()
-    let statsSnapshot = null      // last /composer-autocomplete/stats payload
-    let statsErrorText = ''
-    const suggestions = new Map()      // sessionId -> { id, text }
+    let statsSnapshot = { data: null, error: '' }
+    let statsRequest = 0
+    const suggestions = new Map()      // sessionId -> { id, text, expiresAt }
     const issues = new Map()           // sessionId -> { message } (last prediction failure)
     const mutedIssues = new Map()      // sessionId -> message the user dismissed with Esc
     const ghostRegistrations = new Map() // sessionId -> { epoch, dispose } from ctx.slots.register
@@ -222,18 +240,37 @@ window.__ModuleLoader__.load({
     function subscribeStats(fn) { statsListeners.add(fn); return () => statsListeners.delete(fn) }
     function notifyEnabled() { for (const fn of [...enabledListeners]) { try { fn() } catch { /* ignore */ } } }
     function notifySug() { sugRevision += 1; for (const fn of [...sugListeners]) { try { fn() } catch { /* ignore */ } } }
-    function notifyPrefs() { prefsRevision += 1; for (const fn of [...prefsListeners]) { try { fn() } catch { /* ignore */ } } }
+    function notifyPrefs() { for (const fn of [...prefsListeners]) { try { fn() } catch { /* ignore */ } } }
     function notifyStats() { for (const fn of [...statsListeners]) { try { fn() } catch { /* ignore */ } } }
     function useEnabled() { return useSyncExternalStore(subscribeEnabled, () => enabled) }
     function useSugRevision() { return useSyncExternalStore(subscribeSug, () => sugRevision) }
     function usePrefs() { return useSyncExternalStore(subscribePrefs, () => prefs) }
     function useStats() { return useSyncExternalStore(subscribeStats, () => statsSnapshot) }
 
+    // Local changes are immediate. Only explicit clicks issue a state patch.
+    // Replicated storage events and Host snapshots never echo a change back.
+    function installSettings(on, next, save = true) {
+      const changed = enabled !== on
+      const changedPrefs = Object.keys(prefs).some((key) => prefs[key] !== next[key])
+      if (!changed && !changedPrefs) return
+      const invalidate = !on || next.memory !== prefs.memory || next.contextTurns !== prefs.contextTurns
+      enabled = on
+      if (changedPrefs) prefs = next
+      if (save) {
+        try {
+          if (changed) window.localStorage.setItem(ENABLED_KEY, enabled ? '1' : '0')
+          if (changedPrefs) window.localStorage.setItem(PREFS_KEY, JSON.stringify(prefs))
+        } catch { /* storage may be disabled */ }
+      }
+      if (invalidate) clearLocalSuggestions()
+      if (changed) notifyEnabled()
+      if (changedPrefs) notifyPrefs()
+    }
+
     function setPref(key, value) {
       if (prefs[key] === value) return
-      prefs = { ...prefs, [key]: value }
-      try { window.localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)) } catch { /* ignore */ }
-      notifyPrefs()
+      installSettings(enabled, { ...prefs, [key]: value })
+      if (key !== 'escDismiss') sendSettings({ [key === 'openSession' ? 'predictOnOpen' : key]: value })
     }
 
     function setContextTurns(value) {
@@ -241,15 +278,17 @@ window.__ModuleLoader__.load({
     }
 
     async function loadStatsView() {
+      const request = ++statsRequest
       try {
         const res = await fetch(API + '/stats', { cache: 'no-store' })
         if (!res.ok) throw new Error('HTTP ' + res.status)
         const j = await res.json()
         if (!j || !j.ok || !j.today) throw new Error(String(j?.error || 'invalid stats response'))
-        statsSnapshot = j
-        statsErrorText = ''
+        if (request !== statsRequest) return
+        statsSnapshot = { data: j, error: '' }
       } catch (error) {
-        statsErrorText = String(error?.message || error)
+        if (request !== statsRequest) return
+        statsSnapshot = { ...statsSnapshot, error: String(error?.message || error) }
       }
       notifyStats()
     }
@@ -267,24 +306,64 @@ window.__ModuleLoader__.load({
         }
         await loadStatsView()
       } catch (error) {
-        statsErrorText = String(error?.message || error)
+        statsSnapshot = { ...statsSnapshot, error: String(error?.message || error) }
         notifyStats()
       }
     }
 
     function warn(...args) { try { console.warn('[composer-autocomplete]', ...args) } catch { /* ignore */ } }
 
-    function pushEnabledState(value, openSession, contextTurns, memory) {
-      const body = { enabled: Boolean(value) }
-      if (typeof openSession === 'boolean') body.predictOnOpen = openSession
-      if (Number.isInteger(contextTurns) && contextTurns >= 1 && contextTurns <= 5) body.contextTurns = contextTurns
-      if (typeof memory === 'boolean') body.memory = memory
-      try {
-        fetch(API + '/state', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        }).catch(() => {})
-      } catch { /* ignore */ }
+    function receiveSettings(data) {
+      if (!data?.ok || !data.settingsReady || !Number.isInteger(data.settingsRevision) ||
+          typeof data.settingsEpoch !== 'string' || typeof data.enabled !== 'boolean') return false
+      if (data.settingsEpoch !== settingsEpoch) {
+        // A restarted Host may reuse both revision numbers and suggestion ids.
+        settingsGeneration += 1
+        settingsEpoch = data.settingsEpoch
+        settingsRevision = -1
+        clearLocalSuggestions()
+      }
+      if (data.settingsRevision < settingsRevision) return false
+      const next = { ...prefs, openSession: data.predictOnOpen, contextTurns: normalizeTurns(data.contextTurns), memory: data.memory }
+      if (data.settingsRevision === settingsRevision) {
+        // A storage event may already have announced a change whose PATCH
+        // has not made it to the Host yet. Never roll the UI back on a tie.
+        return enabled === data.enabled && prefs.openSession === next.openSession &&
+          prefs.contextTurns === next.contextTurns && prefs.memory === next.memory
+      }
+      settingsRevision = data.settingsRevision
+      installSettings(data.enabled, next)
+      return true
+    }
+
+    // Serialize clicks so even rapid off/on/off edits reach the Host in order.
+    // The generation also fences late responses after a cross-window change.
+    function sendSettings(patch) {
+      if (!patch && writing) return
+      const generation = ++settingsGeneration
+      const body = patch ?? { init: true, enabled, predictOnOpen: prefs.openSession, contextTurns: prefs.contextTurns, memory: prefs.memory }
+      const previous = writing
+      const request = (async () => {
+        if (previous) await previous
+        if (!runtime.ctx) return
+        const ctrl = new AbortController()
+        const timeout = setTimeout(() => ctrl.abort(), MAX_AGE_MS)
+        try {
+          const res = await fetch(API + '/state', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body), signal: ctrl.signal,
+          })
+          if (!res.ok) throw new Error('HTTP ' + res.status)
+          const data = await res.json()
+          if (generation === settingsGeneration) receiveSettings(data)
+        } catch (error) {
+          warn('state update failed', error)
+        } finally {
+          clearTimeout(timeout)
+        }
+      })()
+      writing = request
+      request.then(() => { if (writing === request) writing = null })
     }
 
     function disposeGhost(sid) {
@@ -332,8 +411,14 @@ window.__ModuleLoader__.load({
       if (!sid || !enabled) return
       const prev = suggestions.get(sid)
       if (next && typeof next.text === 'string' && next.text.trim()) {
-        if (prev && prev.id === next.id && prev.text === next.text) return
-        suggestions.set(sid, { id: next.id, text: next.text })
+        if (dismissed.has(sid) && dismissed.get(sid) === next.id) return
+        dismissed.delete(sid)
+        const expiresAt = Date.now() + MAX_AGE_MS
+        if (prev && prev.id === next.id && prev.text === next.text) {
+          prev.expiresAt = expiresAt
+          return
+        }
+        suggestions.set(sid, { id: next.id, text: next.text, expiresAt })
       } else {
         if (!prev) return
         suggestions.delete(sid)
@@ -364,7 +449,7 @@ window.__ModuleLoader__.load({
     }
 
     function clearLocalSuggestions() {
-      if (suggestions.size === 0 && issues.size === 0) return
+      dismissed.clear()
       suggestions.clear()
       issues.clear()
       mutedIssues.clear()
@@ -376,16 +461,14 @@ window.__ModuleLoader__.load({
     function setEnabled(next) {
       const value = Boolean(next)
       if (value === enabled) return
-      enabled = value
-      try { window.localStorage.setItem(ENABLED_KEY, enabled ? '1' : '0') } catch { /* ignore */ }
-      if (!enabled) clearLocalSuggestions()
-      notifyEnabled()
-      pushEnabledState(enabled, prefs.openSession, prefs.contextTurns, prefs.memory === true)
+      installSettings(value, prefs)
+      sendSettings({ enabled: value })
     }
 
     function dismissSuggestion(sid) {
       const current = suggestions.get(sid)
       const issue = issues.get(sid)
+      if (current) dismissed.set(sid, current.id)
       if (issue) mutedIssues.set(sid, issue.message)
       updateSuggestion(sid, null)
       updateIssue(sid, null)
@@ -402,6 +485,10 @@ window.__ModuleLoader__.load({
       const current = suggestions.get(sid)
       const dom = ghostDom.get(sid)
       if (!current || !dom || !dom.actions) return false
+      if (Date.now() >= current.expiresAt) {
+        updateSuggestion(sid, null)
+        return false
+      }
       try {
         dom.actions.setDraft(current.text)
       } catch (error) {
@@ -474,41 +561,45 @@ window.__ModuleLoader__.load({
     function makeToggle(t) {
       return function ComposerAutocompleteToggle(props) {
         const on = useEnabled()
-        const current = usePrefs()
         useSugRevision()
-        // Per-browser preference: also predict the first time a composer is
-        // seen for a session in this DSH run (opening/switching conversations,
-        // including after a restart). Sent with every poll so the Host never
-        // has to guess it from a stale default.
-        const openSession = current.openSession !== false
-        const contextTurns = normalizeTurns(current.contextTurns)
-        const memory = current.memory === true
         const sid = props.sessionId
         const issue = sid ? issues.get(sid) : null
         const title = (on ? t('toggleOnTitle') : t('toggleOffTitle')) +
           (issue ? '\n' + t('errorPrefix') + shorten(issue.message, 160) : '')
 
-        // Tell the Host our persisted state whenever the toggle, session or
-        // the open-session preference changes.
-        useEffect(() => {
-          pushEnabledState(on, openSession, contextTurns, memory)
-        }, [on, sid, openSession, contextTurns, memory])
-
-        // Poll while ON: refreshes presence and syncs the Host's suggestion
-        // for this session into the shared store.
+        // A poll is a read. No local preference is ever sent in the URL.
         useEffect(() => {
           if (!on || !sid) return undefined
-          let dead = false
+          const owner = {}
+          pollOwners.set(sid, owner)
+          const active = () => pollOwners.get(sid) === owner && enabled
           let timer = null
           let ctrl = null
+          const clear = () => {
+            updateSuggestion(sid, null)
+            updateIssue(sid, null)
+          }
           const tick = async () => {
+            if (writing) await writing
+            if (!active()) return
+            const generation = settingsGeneration
             ctrl = new AbortController()
+            const timeout = setTimeout(() => ctrl.abort(), MAX_AGE_MS)
             try {
-              const res = await fetch(API + '/suggestion?sessionId=' + encodeURIComponent(sid) + '&onOpen=' + (openSession ? '1' : '0') + '&turns=' + contextTurns + '&memory=' + (memory ? '1' : '0'), { cache: 'no-store', signal: ctrl.signal })
+              if (writing) return
+              const res = await fetch(API + '/suggestion?sessionId=' + encodeURIComponent(sid), { cache: 'no-store', signal: ctrl.signal })
               if (!res.ok) throw new Error('HTTP ' + res.status)
               const j = await res.json()
-              if (dead || !j || !j.ok) return
-              if (typeof j.enabled === 'boolean' && j.enabled !== enabled) pushEnabledState(enabled, openSession, contextTurns, memory)
+              if (!active() || generation !== settingsGeneration || ctrl.signal.aborted) return
+              if (j?.ok && j.settingsReady === false) {
+                clearLocalSuggestions()
+                sendSettings()
+                return
+              }
+              if (!receiveSettings(j) || !enabled) {
+                clear()
+                return
+              }
               if (j.suggestion && typeof j.suggestion.text === 'string') {
                 mutedIssues.delete(sid)
                 updateSuggestion(sid, j.suggestion)
@@ -517,26 +608,28 @@ window.__ModuleLoader__.load({
                 updateSuggestion(sid, null)
                 if (j.status === 'error' && j.error) updateIssue(sid, String(j.error))
                 else {
-                  // Any non-error status (idle/generating/ready-without-text)
-                  // starts a fresh cycle: a previously muted message may show
-                  // again if a later turn fails for the same reason.
                   mutedIssues.delete(sid)
                   updateIssue(sid, null)
                 }
               }
-            } catch (error) {
-              if (error && error.name === 'AbortError') return
+            } catch {
+              // Do not leave last round's text actionable while disconnected.
+              if (active() && generation === settingsGeneration) clear()
             } finally {
-              if (!dead) timer = setTimeout(tick, 650)
+              clearTimeout(timeout)
+              if (active()) timer = setTimeout(tick, POLL_MS)
             }
           }
           tick()
           return () => {
-            dead = true
+            if (pollOwners.get(sid) === owner) {
+              pollOwners.delete(sid)
+              clear()
+            }
             if (timer) clearTimeout(timer)
             if (ctrl) ctrl.abort()
           }
-        }, [on, sid, openSession, contextTurns, memory])
+        }, [on, sid])
 
         return h(React.Fragment, null,
           h('style', { key: 'css' }, CSS),
@@ -613,7 +706,7 @@ window.__ModuleLoader__.load({
       return function ComposerAutocompleteSettings() {
         const on = useEnabled()
         const current = usePrefs()
-        const liveStats = useStats()
+        const { data: liveStats, error: statsErrorText } = useStats()
         // Refresh while the settings/detail page is open; the Host keeps the
         // counters, this only reads them. In-flight polls stop after unmount.
         useEffect(() => {
@@ -817,7 +910,19 @@ window.__ModuleLoader__.load({
         ctx.effect(() => {
           runtime.ctx = ctx
           runtime.t = t
+          const onStorage = (event) => {
+            if (event.key !== null && event.key !== ENABLED_KEY && event.key !== PREFS_KEY) return
+            settingsGeneration += 1
+            installSettings(readEnabled(), loadPrefs(), false)
+          }
+          window.addEventListener('storage', onStorage)
+          sendSettings()
           return () => {
+            window.removeEventListener('storage', onStorage)
+            settingsGeneration += 1
+            settingsRevision = -1
+            pollOwners.clear()
+            dismissed.clear()
             runtime.ctx = null
             runtime.t = null
             disposeAllGhosts()

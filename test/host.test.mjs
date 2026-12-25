@@ -373,7 +373,7 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
   const h = makeCtx({ replies: ['再帮我优化一下。', '给我一个日常生活的例子。', '新一轮的预测。'], history })
   const disposeH = apply(h.ctx, { provider: 'p', model: 'm', timeoutMs: 2000 })
   const hcall = makeCaller(h.routes)
-  await hcall('/composer-autocomplete/state', { method: 'POST', body: { enabled: true } })
+  await hcall('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, memory: false, contextTurns: 1 } })
   assert.equal(h.calls.length, 0, 'nothing is predicted before a composer is opened')
 
   // First poll of oldA (fresh Host, no live events at all) hydrates from the log.
@@ -490,7 +490,8 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
   assert.ok(r.json.present.includes('optA'), 'presence is still refreshed while the option is off')
   assert.ok(!r.json.sessions.some((s) => s.sessionId === 'optA' && s.hasSuggestion))
 
-  // Turning the option on (authoritative per-poll onOpen=1) predicts the session
+  await ocall('/composer-autocomplete/state', { method: 'POST', body: { predictOnOpen: true } })
+  // Enabling through an explicit settings write predicts the session
   // that was opened while it was off.
   const settledA = await waitSettled(ocall, 'optA', { onOpen: '1' })
   assert.equal(settledA.status, 'ready')
@@ -499,7 +500,8 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
   assert.equal(o.calls.length, 1)
   assert.ok(o.calls[0].messages[0].content[0].text.includes('优化一下这个函数'))
 
-  // Another unseen session stays untouched while polls carry onOpen=0.
+  await ocall('/composer-autocomplete/state', { method: 'POST', body: { predictOnOpen: false } })
+  // Another unseen session stays untouched while history prediction is off.
   await ocall('/composer-autocomplete/suggestion', { query: { sessionId: 'optB', onOpen: '0' } })
   await sleep(25)
   assert.deepEqual(o.historyReads, ['optA'], 'optB is not hydrated while off')
@@ -788,7 +790,7 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
   const c = makeCtx({ replies })
   const disposeC = apply(c.ctx, { provider: 'p', model: 'm', timeoutMs: 2000 })
   const callC = makeCaller(c.routes)
-  await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true, contextTurns: 3 } })
+  await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, memory: false, predictOnOpen: true, contextTurns: 3 } })
   let status = await callC('/composer-autocomplete/status')
   assert.equal(status.json.contextTurns, 3)
   assert.equal(status.json.config.contextTurns, 3)
@@ -862,12 +864,13 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
   const h = makeCtx({ replies: ['三轮回溯预测。'], history })
   const disposeH = apply(h.ctx, { provider: 'p', model: 'm', timeoutMs: 2000 })
   const callH = makeCaller(h.routes)
-  await callH('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true, contextTurns: 1 } })
-  await callH('/composer-autocomplete/suggestion', { query: { sessionId: 'rounds', onOpen: '1', turns: '3' } })
+  await callH('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, memory: false, predictOnOpen: true, contextTurns: 1 } })
+  await callH('/composer-autocomplete/state', { method: 'POST', body: { contextTurns: 3 } })
+  await callH('/composer-autocomplete/suggestion', { query: { sessionId: 'rounds' } })
   const settled = await waitSettled(callH, 'rounds', { onOpen: '1', turns: '3' })
   assert.equal(settled.status, 'ready')
   assert.equal(settled.suggestion.text, '三轮回溯预测。')
-  assert.equal(h.calls.length, 1, 'turns param from 1 to 3 triggers exactly one prediction with the new depth')
+  assert.equal(h.calls.length, 1, 'changing depth from 1 to 3 triggers exactly one prediction with the new depth')
   const sent = h.calls[0].messages[0].content[0].text
   assert.ok(!sent.includes('旧问题一'), 'only the latest 3 completed rounds are sent')
   assert.ok(sent.includes('旧问题二') && sent.includes('旧问题三') && sent.includes('旧问题四'))
@@ -879,7 +882,7 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
 
 // ---------- context budget stays bounded; the latest human prompt survives a huge reply ----------
 {
-  const bigAssistant = '答'.repeat(6000)
+  const bigAssistant = '开头关键结论' + '答'.repeat(6000) + '结尾待确认事项'
   const history = {
     huge: makeEvents([
       { user: '很久以前的问题', assistant: '很久以前的回答' },
@@ -897,6 +900,7 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
   const sent = h.calls[0].messages[0].content[0].text
   assert.ok(sent.includes('最新问题：请继续优化'), 'latest human prompt is never crowded out by a huge assistant reply')
   assert.ok(Array.from(sent).length <= 1500, 'multi-round input respects maxInputChars, got ' + Array.from(sent).length)
+  assert.ok(sent.includes('开头关键结论') && sent.includes('结尾待确认事项'))
   assert.ok(sent.length < bigAssistant.length, 'huge assistant reply is truncated')
   disposeH()
 }
@@ -967,11 +971,13 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
   assert.equal(r.json.ok, true)
   await sendTurn('把刚才的结果整理成表格。', '整理好了。')
   let sent = c.calls[1].messages[0].content[0].text
+  assert.ok(c.calls.at(-1).system.includes('⟦…⟧'), 'accepted text gets a short provenance hint')
   assert.ok(sent.includes('用户[采纳未改]：把刚才的结果整理成表格。'))
   // 2) typed manually (no accept reported)
   await sendTurn('这次我自己打：再补一列备注。', '已补上备注列。')
   sent = c.calls[2].messages[0].content[0].text
   assert.ok(sent.includes('用户[手打]：这次我自己打：再补一列备注。'))
+  assert.ok(c.calls.at(-1).system.includes('⟦…⟧'), 'accepted text gets a short provenance hint')
   assert.ok(sent.includes('用户[采纳未改]：把刚才的结果整理成表格。'), 'previous provenance tags remain in multi-round context')
   // 3) accept the pending suggestion, then edit before sending
   settled = await waitSettled(callC, 'prov')
@@ -989,7 +995,7 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
   disposeC()
 }
 
-// ---------- long-term compressed memory: off by default, optional, bounded, restores after restart ----------
+// ---------- long-term compressed memory: explicit legacy depth, bounded, restores after restart ----------
 {
   assert.equal(pickRecentExchanges(makeEvents(Array.from({ length: 45 }, (_, i) => ({ user: `问${i + 1}`, assistant: `答${i + 1}` }))), 40).length, 40, 'host can keep up to 40 exchanges for memory')
   const rounds = Array.from({ length: 35 }, (_, i) => ({
@@ -998,18 +1004,18 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
   }))
   const history = { mem: makeEvents(rounds) }
   const c = makeCtx({ replies: ['带记忆的预测', '不要记忆的预测', '再次带记忆的预测'], history })
-  const disposeC = apply(c.ctx, { provider: 'p', model: 'm', timeoutMs: 2000 })
+  const disposeC = apply(c.ctx, { provider: 'p', model: 'm', timeoutMs: 2000, memoryChars: 1600, memoryRounds: 30 })
   const callC = makeCaller(c.routes)
   await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true, contextTurns: 1, memory: false } })
   let status = await callC('/composer-autocomplete/status')
   assert.equal(status.json.memory, false)
   assert.equal(status.json.config.memoryChars, 1600)
   assert.equal(status.json.config.memoryRounds, 30)
-  // default: no memory block
+  // explicitly disabled: no memory block
   let settled = await waitSettled(callC, 'mem', { onOpen: '1', turns: '1', memory: '0' })
   assert.equal(settled.status, 'ready')
   let sent = c.calls[0].messages[0].content[0].text
-  assert.ok(!sent.includes('长期记忆'), 'memory is off by default / when memory=0')
+  assert.ok(!sent.includes('短记忆'), 'memory is off when memory=false')
   assert.ok(sent.includes('用户[来源未知]：第35轮的问题'))
   // invalid memory value in /state is rejected
   const bad = await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, memory: 'yes' } })
@@ -1019,29 +1025,30 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
   settled = await waitSettled(callC, 'mem', { onOpen: '1', turns: '1', memory: '1' })
   assert.equal(settled.status, 'ready')
   sent = c.calls[1].messages[0].content[0].text
-  assert.ok(sent.includes('【更早的长期记忆'), 'long-term memory block is included when enabled')
+  assert.ok(sent.includes('【更早的短记忆'), 'long-term memory block is included when enabled')
   assert.ok(sent.includes('蓝鲸邮差'), 'a user commitment from ~30 rounds ago is recalled even with only 1 recent full round')
   assert.ok(sent.includes('用户[来源未知]：约定：写个拉钩脚本叫蓝鲸邮差'))
   assert.ok(sent.includes('；助手摘要：好的，拉钩。'), 'assistant replies in memory are compressed to a short gist')
   assert.ok(sent.includes('用户[来源未知]：第35轮的问题'), 'recent full round still appears after memory')
   assert.ok(Array.from(sent).length <= 3600 + 1600, 'recent context + memory respects maxInputChars + memoryChars')
   const memEntries = sent.split('\n').filter((line) => line.startsWith('- 用户[')).length
-  assert.equal(memEntries, 30, 'with default 1600 chars / 30 rounds the memory carries compressed entries for 30 earlier rounds')
+  assert.equal(memEntries, 30, 'with explicitly configured 1600 chars / 30 rounds the memory carries compressed entries for 30 earlier rounds')
   assert.ok(!sent.includes('第1轮的问题'), 'rounds beyond the 30-round memory window are not included')
   status = await callC('/composer-autocomplete/status')
   assert.equal(status.json.memory, true)
   assert.equal(status.json.sessions.find((x) => x.sessionId === 'mem').exchanges, 35)
   // turning memory off again regenerates without the block
+  await callC('/composer-autocomplete/state', { method: 'POST', body: { memory: false } })
   settled = await waitSettled(callC, 'mem', { onOpen: '1', turns: '1', memory: '0' })
   assert.equal(settled.status, 'ready')
   sent = c.calls[2].messages[0].content[0].text
-  assert.ok(!sent.includes('长期记忆'))
+  assert.ok(!sent.includes('短记忆'))
   disposeC()
 }
 
 // ---------- memory budget: tight memoryChars compresses harder; assistant markdown/code is stripped ----------
 {
-  const codeHeavy = '好的，代码如下：\n```js\n' + 'console.log("不应整段进入长期记忆")\n'.repeat(20) + '```\n总结：函数已经优化完成。'
+  const codeHeavy = '好的，代码如下：\n```js\n' + 'console.log("不应整段进入短记忆")\n'.repeat(20) + '```\n总结：函数已经优化完成。'
   const rounds = Array.from({ length: 20 }, (_, i) => ({
     user: i === 10 ? '约定暗号：海盐苏打' : `第${i + 1}轮的问题`,
     assistant: i === 19 ? '最新回复：已完成。' : codeHeavy,
@@ -1053,9 +1060,9 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
   const settled = await waitSettled(callC, 'tight', { onOpen: '1', turns: '1', memory: '1' })
   assert.equal(settled.status, 'ready', 'tight memory prediction failed: ' + JSON.stringify(settled))
   const sent = c.calls[0].messages[0].content[0].text
-  assert.ok(sent.includes('长期记忆'))
+  assert.ok(sent.includes('短记忆'))
   assert.ok(sent.includes('海盐苏打'))
-  assert.ok(!sent.includes('不应整段进入长期记忆'), 'fenced code is stripped from assistant memory gists')
+  assert.ok(!sent.includes('不应整段进入短记忆'), 'fenced code is stripped from assistant memory gists')
   assert.ok(!sent.includes('console.log('))
   assert.ok(Array.from(sent).length <= 1500 + 320, 'tight budgets still bound the whole prompt')
   const tightEntries = sent.split('\n').filter((line) => line.startsWith('- 用户[')).length
@@ -1106,7 +1113,7 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
 
 // ---------- v0.8 four outcome states + quality statistics (rates, latency, saved chars, tokens, cost, variants) ----------
 {
-  assert.equal(PROMPT_VERSION, 'V2.2')
+  assert.equal(PROMPT_VERSION, 'V2.4')
   const c = makeCtx({ replies: ['先做备份，再改配置。', 'NO_PREDICTION', '第三个建议', '把风格改短一点。', '最后一轮预测'] })
   const disposeC = apply(c.ctx, { provider: 'p', model: 'm', timeoutMs: 2000, priceInputPerM: 2, priceOutputPerM: 8, priceCacheReadPerM: 1, currency: '¥' })
   const callC = makeCaller(c.routes)
@@ -1129,9 +1136,11 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
   assert.equal(settled.status, 'ready')
   assert.equal(settled.outcome, 'PREDICTED')
   assert.equal(settled.suggestion.text, '先做备份，再改配置。')
-  assert.ok(c.calls[0].system.includes('权重 100%') && c.calls[0].system.includes('权重 30%') && c.calls[0].system.includes('权重 20%'), 'system prompt carries the experimental style weights')
+  assert.ok(c.calls[0].system.includes('NO_PREDICTION'))
+  assert.ok(!/权重|⟦|%/.test(c.calls[0].system), 'ordinary typed turns use the short prompt')
+  assert.ok(Array.from(c.calls[0].system).length <= 220)
   let status = await callC('/composer-autocomplete/status')
-  assert.equal(status.json.promptVersion, 'V2.2')
+  assert.equal(status.json.promptVersion, PROMPT_VERSION)
   let session = status.json.sessions.find((x) => x.sessionId === 'stats')
   assert.equal(session.outcome, 'PREDICTED')
   assert.equal(typeof session.latencyMs, 'number')
@@ -1282,7 +1291,7 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
     const c1 = makeCtx({ replies: ['这是一条不应该进入统计文件的建议原文'] })
     const dispose1 = applyHost(c1.ctx, { statsFile: file, provider: 'p', model: 'm', timeoutMs: 2000 })
     const call1 = makeCaller(c1.routes)
-    await call1('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, predictOnOpen: true } })
+    await call1('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, contextTurns: 1, memory: false, predictOnOpen: true } })
     await call1('/composer-autocomplete/suggestion', { query: { sessionId: 'per', onOpen: '1', turns: '1', memory: '0' } })
     await sleep(5)
     const settled = await turn(call1, c1.handlers, 'per', '这条用户提问也不应该进入统计文件', '助手回答')
@@ -1297,7 +1306,7 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
     const saved = JSON.parse(raw)
     assert.equal(saved.totals.predictions, 1)
     assert.equal(saved.totals.outcomes.PREDICTED, 1)
-    assert.equal(saved.variants['turns=1;memory=off;prompt=V2.2'].predictions, 1)
+    assert.equal(saved.variants['turns=1;memory=off;prompt=' + PROMPT_VERSION].predictions, 1)
 
     // A fresh Host instance reloads the counters from disk.
     const c2 = makeCtx()
@@ -1306,7 +1315,7 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
     stats = (await call2('/composer-autocomplete/stats')).json
     assert.equal(stats.totals.predictions, 1)
     assert.equal(stats.totals.outcomes.PREDICTED, 1)
-    assert.equal(stats.variants.find((v) => v.key === 'turns=1;memory=off;prompt=V2.2').predictions, 1)
+    assert.equal(stats.variants.find((v) => v.key === 'turns=1;memory=off;prompt=' + PROMPT_VERSION).predictions, 1)
 
     const reset = await call2('/composer-autocomplete/stats/reset', { method: 'POST', body: { action: 'reset' } })
     assert.equal(reset.json.totals.predictions, 0)
@@ -1421,7 +1430,7 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
   settled = await turn(callC, c.handlers, 'memmark', '再来一句手打的。', '好的。')
   assert.equal(settled.status, 'ready')
   const prompt = c.calls[c.calls.length - 1].messages[0].content[0].text
-  assert.ok(prompt.includes('【更早的长期记忆'))
+  assert.ok(prompt.includes('【更早的短记忆'))
   const memLine = prompt.split('\n').find((line) => line.startsWith('- 用户[采纳后修改]：'))
   assert.ok(memLine, 'edited round appears in memory with its provenance label')
   assert.ok(memLine.includes('⟦把风格改短一点⟧'), 'memory keeps the retained prediction markers: ' + memLine)
@@ -1511,8 +1520,8 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
   assert.equal(settled.status, 'ready')
   assert.equal(settled.suggestion.text, 'GHI')
   let stats = (await callC('/composer-autocomplete/stats')).json
-  const v1 = stats.variants.find((v) => v.key === 'turns=1;memory=off;prompt=V2.2')
-  const v3 = stats.variants.find((v) => v.key === 'turns=3;memory=off;prompt=V2.2')
+  const v1 = stats.variants.find((v) => v.key === 'turns=1;memory=off;prompt=' + PROMPT_VERSION)
+  const v3 = stats.variants.find((v) => v.key === 'turns=3;memory=off;prompt=' + PROMPT_VERSION)
   assert.ok(v1 && v3)
   assert.equal(v1.predictions, 1)
   assert.equal(v1.acceptedUnchanged, 1, 'ABC was produced under turns=1 and must be credited there')
@@ -1526,7 +1535,7 @@ assert.equal(cleanSuggestion('abcdefghij', 4), 'abcd')
   // Changing memory now withdraws the unaccepted GHI: counted as dropped, not as ignored and not left dangling.
   await callC('/composer-autocomplete/state', { method: 'POST', body: { enabled: true, memory: true } })
   stats = (await callC('/composer-autocomplete/stats')).json
-  const v3off = stats.variants.find((v) => v.key === 'turns=3;memory=off;prompt=V2.2')
+  const v3off = stats.variants.find((v) => v.key === 'turns=3;memory=off;prompt=' + PROMPT_VERSION)
   assert.equal(v3off.dropped, 1)
   assert.equal(v3off.ignored, 1, 'dropped is excluded from the accepted/edited/ignored denominator')
   assert.equal(v3off.resolved, 1)

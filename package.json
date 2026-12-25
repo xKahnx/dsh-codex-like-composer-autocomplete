@@ -1,9 +1,9 @@
 {
   "name": "@local/dsh-codex-like-composer-autocomplete",
-  "version": "0.8.1",
+  "version": "0.8.3",
   "private": true,
   "type": "module",
-  "description": "像 Codex 那样的输入框自动补全（Codex Like Composer Autocomplete）：每轮回复结束或打开历史会话时用辅助 LLM 预测下一句，空草稿时以幽灵文本显示；每个会话独立保留建议，Tab 采纳、Esc 可忽略；带拒绝填入、来源权重、预测质量统计与设置页开关。",
+  "description": "像 Codex 那样的输入框自动补全。根据最近 3 轮问答和本会话再早 6 轮的短记忆预测用户下一句，拿不准时留空。Tab 填进草稿，Esc 忽略。",
   "license": "MIT",
   "icon": "./icon.svg",
   "exports": {
@@ -20,10 +20,11 @@
     "locale/*.json",
     "docs/*.md",
     "README.md",
+    "README.en.md",
     "LICENSE"
   ],
   "scripts": {
-    "test": "node test/host.test.mjs && node test/client-smoke.test.mjs",
+    "test": "node test/host.test.mjs && node test/client-smoke.test.mjs && node test/stability.test.mjs && node test/client-sync.test.mjs && node test/boundaries.test.mjs && node test/context.test.mjs",
     "check": "node --check index.js && node --check client.js"
   },
   "dsh": {

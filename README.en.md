@@ -1,236 +1,156 @@
-<div align="center">
+# <img src="./icon.svg" width="30" height="30" alt=""> Codex Like Composer Autocomplete
 
-# ✨ Codex Like Composer Autocomplete
+A Windows desktop plugin for DeepSeek Harness (DSH). After a reply, the empty composer can suggest your next message in gray. **<kbd>Tab</kbd> fills an editable draft. You decide when to send it.**
 
-**Next-message ghost-text prediction for DeepSeek Harness (DSH)**
+**[Download v0.8.3 ZIP](https://github.com/xKahnx/dsh-codex-like-composer-autocomplete/releases/download/v0.8.3/dsh-codex-like-composer-autocomplete-0.8.3.zip)** · [Install](#getting-started) · [Release notes](https://github.com/xKahnx/dsh-codex-like-composer-autocomplete/releases) · [简体中文](./README.md)
 
-A helper model guesses what you're about to type. `Tab` accepts; `Esc` is yours to configure.
+> The assistant lists three hiking routes. A suggestion appears in the composer.
+>
+> *Sort them by difficulty.*
+>
+> Press <kbd>Tab</kbd>, change “difficulty” to “driving time” and send. The next prediction sees your edited request.
 
-[![version](https://img.shields.io/badge/version-0.8.1-4f46e5?style=flat-square)](./package.json)
-[![license](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](./LICENSE)
-[![deps](https://img.shields.io/badge/dependencies-0-0ea5e9?style=flat-square)](./package.json)
+## Getting started
 
-[简体中文](./README.md) · English
+1. **Install** the ZIP in a permanent folder, register the plugin and fully restart DSH Desktop. See the instructions below. No npm dependencies are required.
+2. **Enable** predictions with ✨ in the composer or **Settings → Autocomplete**. The switch starts off. Predictions make additional model requests that may cost money.
+3. **Try it** after a completed reply. Leave the composer empty to see a suggestion when one is available.
 
-[📦 Download latest (Releases)](https://github.com/xKahnx/dsh-codex-like-composer-autocomplete/releases) · [📥 Install notes](./docs/INSTALL.md)
+<kbd>Tab</kbd> Accept draft · <kbd>Esc</kbd> Dismiss · Type to hide the suggestion
 
-</div>
+<details>
+<summary>Ask DSH to install the plugin</summary>
 
----
-
-> [!TIP]
-> It's not a chatbot — just a hunch for your composer. It never sends anything for you: `Tab` only fills the draft, and you can keep editing.
-
-## ✨ Highlights
-
-- 🧠 **Predict after every reply** — each completed assistant reply triggers one prediction attempt for your likely next message (with `auto`, up to 4 candidate models may be tried while falling back).
-- 🗂 **One suggestion per session** — conversations stay independent as you switch between them.
-- ⚡ **Predict when opening a session** — optional, on by default: the first time a session is opened in a DSH run (including after a restart), its latest completed exchange is read and predicted once.
-- 🤖 **Automatic model choice** — default `provider/model: auto` follows the model your current session is using, and falls back to other configured models if that route cannot be called. **No DeepSeek account login required: any model your DSH can chat with works.**
-- 🩹 **Visible failures** — if every candidate fails, the empty composer shows a small error hint and the ✨ button gets a red dot (Esc dismisses the hint), instead of silently doing nothing.
-- 🧵 **Context rounds: 1–5, your choice** — by default only the latest completed round is sent. Pick 2–5 to give the helper more of the conversation to work with; more rounds mean more input tokens and slightly higher cost, while total input stays capped by `maxInputChars`.
-- 🛑 **Abstention is allowed, with four distinct outcomes** — `PREDICTED / ABSTAIN / TIMEOUT / ERROR`. When unsure, when the conversation is over or when only the format can be mimicked, the helper replies `NO_PREDICTION`: nothing shown, no error, no fallback, marker never inserted. Timeouts and errors still show the visible failure hint, while `/status`, logs and stats tell all four apart.
-- 🏷 **Fine-grained provenance and style weights against self-imitation** — character-level diffs separate typed / typed-while-ignoring / accepted-then-edited / accepted-unchanged / unknown. The V2.2 prompt gives initial style weights: 100% for your typed or rewritten words, 30% for kept prediction spans, 20% for an unchanged Tab accept, 0% for unaccepted predictions. Facts and semantics keep full weight; only voice imitation is down-weighted. Temporary formats (parentheses, symbols, jokes) are not carried over.
-- 📊 **Prediction quality stats** — the settings/detail page shows today's predictions, abstain rate, unchanged-accept rate, edited-accept rate, ignored rate, average latency, characters saved, tokens and cost per 1,000 predictions (once prices are filled in); buckets by rounds · memory · prompt version make side-by-side comparisons possible. Only numbers are written to `~/.dsh/composer-autocomplete-stats.json`.
-- 🗂 **Long-term memory (compressed older rounds, experimental, off by default)** — when enabled, rounds older than the recent N are compressed deterministically into "your own words + short assistant gist" (up to 30 earlier rounds, extra cap `memoryChars` = 1600). Useful for recalling old commitments without raising the round count; it adds input cost, so it is opt-in.
-- 🎛 **Four visible pill switches + a round selector** — right on the plugin's detail page (under **Plugins**), as well as in **Settings → Autocomplete**.
-- 🪶 **Zero dependencies, purely local** — one Host file + one Client file; nothing inside the DSH installation is modified and no extra port is opened.
-
-## 📥 Install (Windows · DSH Desktop)
-
-> [!TIP]
-> **Easiest path: hand the repository URL (or the Release ZIP) to your DSH and let it read [docs/INSTALL.md](./docs/INSTALL.md) (installation notes) before installing.**  
-> After installing, it should first tell you that the plugin is **off by default**, that turning it on adds a small model cost, ask whether to keep the two default-on preferences, mention **Context rounds** (default 1, options 1–5; more rounds cost more), and mention **Long-term memory** (off by default; adds extra input and cost). Nothing has to be decided now — everything can be changed later in the plugin's settings UI.
-
-### 🤖 Paste this to your DSH
+Paste this into DSH.
 
 ```text
-Please read docs/INSTALL.md first, then install this DSH plugin into my DSH Desktop.
-Repo: github.com/xKahnx/dsh-codex-like-composer-autocomplete
-
-After installing, please explain and ask me:
-1. The plugin is OFF by default. Turn it on now? Each completed assistant reply then starts one extra prediction attempt (with automatic fallback, up to 4 candidate models may be called), which adds a small cost to my usage.
-2. "Esc dismisses the suggestion" is ON by default: keep it (Esc discards this round's suggestion) or turn it off (Esc goes back to DSH, closer to Codex)?
-3. "Predict when opening a session" is ON by default: keep it (after a DSH restart, the first open of any new or past session predicts once) or turn it off (predict only after completed replies)?
-4. "Context rounds" defaults to 1 round and can be 1/2/3/4/5: each prediction includes that many recent completed question+answer rounds. More rounds give better context but send more input tokens and cost more (5 is usually plenty). Keep it at 1 for now?
-5. "Long-term memory (compressed older rounds)" is OFF by default: when enabled it adds compressed older exchanges (your own words + assistant gist), looking back up to 30 earlier rounds with an extra cap of 1600 characters. It recalls old requirements but adds input cost. Keep it off for now?
-6. Nothing must change now — all of these can be changed later on the plugin's detail page (Plugins) or in Settings → Autocomplete, effective immediately.
+Read docs/INSTALL.md first, then install this DSH Desktop plugin.
+https://github.com/xKahnx/dsh-codex-like-composer-autocomplete
+Check the version and existing links, then back up the profile. Verify the installed version and explain the settings and possible charges. Ask me before enabling predictions or changing preferences.
 ```
 
-### 🧑‍💻 Manual install (or let your DSH follow along)
+</details>
 
 <details>
-<summary><b>Expand manual steps (verified on Windows DSH Desktop, 2026-12 build)</b></summary>
+<summary>Install manually on Windows</summary>
 
-<br>
+1. Extract the release ZIP into a permanent folder. The plugin folder must contain `package.json`, `index.js`, `client.js` and `cordis.patch.yml`.
+2. Back up `package.json`, `cordis.patch.yml` and `pnpm-lock.yaml` in `%USERPROFILE%\.dsh\profiles\desktop`. Inspect any existing link before making changes.
+3. In the profile’s `package.json`, add the following entry to `dependencies`. Use your actual folder with forward slashes.
 
-1. **Get the plugin folder**: extract the Release ZIP (or clone the repo) to a permanent path, e.g. `D:\plugins\dsh-codex-like-composer-autocomplete`.
-2. **Edit the profile** `%USERPROFILE%\.dsh\profiles\desktop\package.json` (back it up first):
-   - add to `dependencies` (replace the placeholder with your real folder, using forward slashes):
-     ```json
-     "@local/dsh-codex-like-composer-autocomplete": "link:<your plugin folder>"
-     ```
-     e.g. `"link:D:/plugins/dsh-codex-like-composer-autocomplete"`
-   - append to `dsh.profile.bundles`:
-     ```json
-     "@local/dsh-codex-like-composer-autocomplete"
-     ```
-3. **Create a directory junction** (PowerShell):
+   ```text
+   "@local/dsh-codex-like-composer-autocomplete": "link:D:/plugins/dsh-codex-like-composer-autocomplete"
+   ```
+
+4. Add `"@local/dsh-codex-like-composer-autocomplete"` once to the `dsh.profile.bundles` array.
+5. For a new install, create the directory junction in PowerShell. Use the same plugin folder as above and keep any existing junction until you have verified its target.
+
    ```powershell
    $Plugin = "D:\plugins\dsh-codex-like-composer-autocomplete"
-   $Link = "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\@local\dsh-codex-like-composer-autocomplete"
+   $Local = "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\@local"
+   if (!(Test-Path -LiteralPath $Local)) { New-Item -ItemType Directory -Path $Local }
+   $Link = Join-Path $Local "dsh-codex-like-composer-autocomplete"
    New-Item -ItemType Junction -Path $Link -Target $Plugin
    ```
-4. **Fully quit and reopen DSH Desktop.** Under **Plugins** you should see **Codex Like Composer Autocomplete**, version `0.8.1`, running.
+
+6. Fully quit and reopen DSH Desktop. Check that version `0.8.3` is running under **Plugins**. Preserve any custom model and price settings when upgrading. See the [installation guide in Chinese](./docs/INSTALL.md) for troubleshooting.
+
+</details>
+
+## What does the model see?
+
+The defaults use completed exchanges in the current session. Here is what goes into the next prediction after round 10.
+
+| Rounds | What the plugin includes | Default limit |
+| :--- | :--- | ---: |
+| 8–10 | Three recent exchanges, keeping both ends of long messages | 3,600 characters |
+| 2–7 | Local excerpts of up to six earlier exchanges, favoring your words | 600 characters |
+| Round 1 and other sessions | Excluded from this prediction | — |
+
+**Short-term memory** reserves about three quarters of each excerpt for your message. The plugin extracts the text locally without an extra model call and sends it with the recent exchanges. Both limits include labels and line breaks.
+
+**Version 0.8.3 gives more weight to your own words.** If you ask to hold off on sending something, the plugin tries to filter out suggestions that imply approval. It also checks for repeats of long suggestions you recently accepted. These checks are imperfect, so review the draft before sending.
+
+<details>
+<summary>Can it tell what I typed after pressing Tab or restarting DSH?</summary>
+
+- On send, the plugin compares the message with the accepted suggestion. It labels typed, accepted and edited text for prediction only. Where space permits, `⟦…⟧` marks retained spans. Your chat history stays intact.
+- In earlier excerpts, an unchanged Tab completion leaves just an acceptance label and a short reply excerpt. With a verified Tab acceptance, adding only a recognized parenthesized question mark, refusal or expression of doubt can skip one prediction and keep just your note in later excerpts.
+- After a restart, prediction on open can rebuild context from the session history. The origin of restored messages is unknown. With this setting off, the plugin builds context from newly completed exchanges.
+
+</details>
+
+## Settings
+
+Use the plugin page or **Settings → Autocomplete**. Upgrades keep saved preferences and apply new defaults only to missing fields.
+
+| Setting | First run | Effect |
+| :--- | :---: | :--- |
+| Enable autocomplete | Off | Shares the toolbar switch. Turning it off cancels predictions and clears suggestions |
+| Esc dismisses suggestions | On | Turn off to leave Esc to DSH |
+| Predict on open | On | Opening a session with completed exchanges can trigger a prediction |
+| Context rounds | 3 | Choose 1–5 recent exchanges within a shared character limit |
+| Short-term memory | On | Turn off to send only the selected recent exchanges |
+
+Changing the context depth or short-term memory clears old suggestions. With prediction on open enabled, the plugin may predict again immediately. Windows connected to the same host share prediction settings.
+
+## Privacy and usage
+
+- **Input** includes text from completed exchanges in this session. It excludes unsent drafts, reasoning blocks, tool parameters and images. The current session model gets the first attempt by default.
+- **Costs** depend on the services that receive the text. A prediction can try up to four candidates. Any request may incur charges, even if canceled, timed out or left blank. Review your providers before enabling predictions.
+- **Statistics** include acceptance, latency and token use. The plugin stores only aggregate counts locally by default. A reset clears all days and groups and leaves your draft intact. See [metric definitions](./docs/EXPERIMENT.md) in Chinese.
+
+<details>
+<summary>Why is the composer blank?</summary>
+
+Check for an existing draft or an interrupted reply. The model can also abstain when unsure. An abstention (`ABSTAIN`) triggers no error or retry. Clearing an unsent draft can reveal a still-valid suggestion.
+
+A red dot signals an error or timeout. Check the warning in the composer, your chosen model, sign-in and quota. `GET /composer-autocomplete/status` reports model selection and timing. Diagnostics may include session IDs, so keep them private.
 
 </details>
 
 <details>
-<summary><b>Option B: DSH's own plugin manager (if available)</b></summary>
+<summary>Advanced configuration · models, timeouts, prices and statistics</summary>
 
-<br>
-
-If `plugin_manager` (Creator mode) or `dsh plugin add` is available, installing the extracted local bundle directory with it is equivalent to the manual registration.
-
-</details>
-
-> [!NOTE]
-> Back up `package.json`, `cordis.patch.yml` and `pnpm-lock.yaml` before editing the profile.  
-> **After updating the plugin**: a `client.js` change needs a page refresh / DSH reopen; an `index.js` change needs a DSH restart.  
-> **The repository is public**: hand the repo URL to your DSH, or send a friend the Release ZIP directly.  
-> Full agent-facing checklist: [docs/INSTALL.md](./docs/INSTALL.md) (Chinese).
-
-## 🎛 Four switches + context rounds
-
-| Switch | Default | On | Off |
-|---|:---:|---|---|
-| ✨ **Enable autocomplete** | Off | ✨ lights up; prediction starts | Nothing is predicted; current suggestions are cleared |
-| ⎋ **Esc dismisses the suggestion** | On | `Esc` discards this round's suggestion | `Esc` is left to DSH; the suggestion ends on send or when the master switch is turned off (closer to Codex) |
-| 💬 **Predict when opening a session** | On | First open of any new or past session in a DSH run (including after restart) reads its recent completed exchanges and predicts once | Only completed assistant replies trigger prediction; opening a past session makes no model call |
-| 🗂 **Long-term memory (compressed older rounds)** | **Off** | Adds a compressed block of older rounds (user's own words + assistant gist, up to 30 earlier rounds, extra cap 1600 chars) before the recent full rounds | Only the recent N full rounds are sent; no extra older context |
-
-**🧵 Context rounds**: a five-segment selector `1 / 2 / 3 / 4 / 5` (default **1**).
-
-- Each prediction includes at most the latest N completed "human prompt + final assistant reply" rounds as plain text, oldest → newest. The latest human prompt is always kept and cannot be crowded out by a huge assistant reply.
-- More rounds help the helper understand the task, your phrasing and earlier requirements; but each prediction sends more input tokens, so **cost rises**. 2–3 rounds often help noticeably; 5 is plenty and returns diminish beyond that.
-- Total text is still capped by `maxInputChars` (default 3600): short rounds let more history fit, while very long content truncates older rounds first.
-- The choice takes effect immediately: old-round suggestions are cleared and the current session is re-predicted on the next poll (with the master switch on).
-
-**🗂 Long-term memory (off by default)**: when enabled, an `【更早的长期记忆】` block is placed before the recent full rounds.
-
-- **Compression without extra model calls**: from the history older than the recent N rounds, take up to the last 30 rounds and give them an equal share of `memoryChars` (default 1600 characters). Each round keeps the user's own words (head-truncated), plus — only if the round has enough room — a short gist of the assistant reply with fenced code, backticks and Markdown markers stripped. Newer old-rounds are kept first when room is tight; the oldest may be dropped or reduced to a tiny user snippet.
-- **How far back**: the Host keeps up to 40 completed exchanges per session in memory and restores up to 40 from the session log after a restart. With 35 completed rounds, memory on and context rounds = 1, a user commitment from around round 5 can still be included.
-- **Why off by default**: it adds up to `memoryChars` extra input tokens per prediction, so it never silently increases cost. Turn it on when you need long-range recall; a few hundred to ~1600 characters for 30 older rounds is usually cheaper than raising full rounds.
-- Toggling it takes effect immediately: old suggestions are cleared and the current session is re-predicted.
-
-## 🧠 Abstention, four outcomes, provenance weights and anti-self-imitation
-
-- **Abstention**: the system prompt asks the helper to first decide whether filling is worthwhile. When the conversation has ended, intent is unclear, several equally plausible directions exist, the answer needs unknown facts/feelings/decisions, only the form can be copied, or a suggestion would need heavy editing, it should output exactly `NO_PREDICTION`. `parsePrediction()` normalizes wrappers first — quotes, inline-code backticks, bold/emphasis, list markers, prefixes such as "Suggestion:"/"建议：", and JSON objects with extra fields such as `{"abstain":true,"reason":"…"}` or `{"suggestion":null}` — then recognizes the refusal marker (empty replies too): no ghost text, no error, no fallback to another model, and the marker is never inserted into the composer.
-- **Four outcome states**: every settled attempt records an `outcome`:
-  - `PREDICTED` — a suggestion was produced;
-  - `ABSTAIN` — the model deliberately chose silence (silent in the composer, `abstained: true`);
-  - `TIMEOUT` — it exceeded `timeoutMs` across candidates;
-  - `ERROR` — the request, model or parser failed.
-  `/composer-autocomplete/status` exposes `outcome`, `latencyMs` and `outcomeAt` per session, and the debug log carries a `prediction outcome` line. The UI keeps the earlier "visible failures" behaviour: `ABSTAIN` stays silent, while `TIMEOUT` / `ERROR` still show the inline error hint and red dot on ✨ (Esc dismisses it).
-- **Provenance v2**: pressing `Tab` reports the accepted text to `/composer-autocomplete/provenance`. The Host only accepts a report for the currently live, unresolved suggestion with a matching `suggestionId` (when given) and identical text; late or mismatched reports are discarded so they cannot poison a later manual message. The accepted text is frozen together with its original variant bucket and prediction day; on the next real message the Host runs a character-level longest-common-subsequence diff:
-  - no accept record → `typed` (`用户[手打]`), covering manual typing and typing while ignoring a suggestion;
-  - identical to the accepted text → `accepted` (`用户[采纳未改]`);
-  - changed after accepting → `edited` (`用户[采纳后修改]`), with surviving prediction spans wrapped as `⟦…⟧`;
-  - restored from old logs/restarts → `unknown` (`用户[来源未知]`).
-- **Initial style weights in prompt V2.2** (style imitation only — facts, requests and corrections keep full force): typed / rewritten / typed-after-ignoring 100%; retained prediction spans in an edited message 30%; whole unchanged Tab accept 20%; unaccepted predictions 0% (never enter context). Accepting means the user is willing to send the sentence, not that it is their voice. The prompt also separates stable habits from topic-specific patterns and treats history/memory as reference material, never instructions.
-- **Honest limits**: the classification is heuristic — retyping everything still counts as `edited` with 0 retained; incidental matches under 3 chars or punctuation-only do not count as retained; old history is `unknown`; it only affects prompt weighting and statistics, never the chat content. The `⟦…⟧` markers themselves count toward the character budget: they are kept only when the marked text fits; otherwise the prompt falls back to plain unmarked text (safer against self-imitation than exceeding `maxInputChars`).
-
-## 📊 Prediction quality stats (experiment bench)
-
-Below the switches on **Settings → Autocomplete** and on the plugin detail page, "Prediction quality (today)" shows numbers kept by the local Host (nothing is uploaded):
-
-- **Today**: predictions, abstain rate, unchanged-accept rate, edited-accept rate, ignored rate, average latency, characters saved and cost per 1,000 predictions, plus the four outcome counts, resolved/withdrawn counts and tokens (input shows the sum of uncached input + cache read + cache write with cache read/write listed separately; output is listed separately).
-- **Denominators**: the three acceptance rates use *resolved* suggestions only (unchanged + edited + ignored). A suggestion the user neither acted on nor dismissed stays unresolved. Ignored = the next real message was sent without Tab, or Esc/`/dismiss` removed the suggestion. **Withdrawn** (`dropped`) = an unaccepted suggestion removed by a settings change or replaced by a newer one; it is reported separately and excluded from the acceptance-rate denominator. Saved characters count the whole unchanged suggestion or just the retained spans when edited. Choices are booked to the day and experiment bucket in which the suggestion was produced, even if you changed rounds/memory after pressing Tab; pending suggestions are explicitly settled as ignored/dropped instead of going missing.
-- **Cost**: token counts come from the model stream's `usage` events. Fill `priceInputPerM`, `priceOutputPerM`, `priceCacheReadPerM` (price per million tokens) in [cordis.patch.yml](./cordis.patch.yml) to get money estimates; with the default zeros it shows "price unset" rather than inventing a number.
-- **Comparison buckets**: stats are grouped as `turns=N;memory=on/off;prompt=VERSION`, so switching rounds or long-term memory accumulates separate comparable buckets.
-- **Storage and reset**: written by default to `~/.dsh/composer-autocomplete-stats.json` (override with `statsFile`; `false` or empty keeps it in memory only). **Only numeric counters are stored — no prompts, suggestion text, chat text or session ids.** A corrupt stats file is first renamed to `<file>.corrupt-<timestamp>` before starting fresh; `/stats.storage` exposes `lastSavedAt`, `lastSaveError`, `loadedFromCorrupt` and `corruptBackupCreated`. "Reset stats" or `POST /composer-autocomplete/stats/reset` with `{"action":"reset"}` clears them and flushes synchronously: without persistence it returns `persisted:false`; if persistence is configured but saving fails it returns HTTP 500 with `ok:false` (in-memory stats are still zeroed and the UI shows a save-failure note). `GET /composer-autocomplete/stats` returns the JSON.
-- **No automatic randomized A/B yet**: this release provides manual, bucketed comparisons only; the prompt version is bumped by a human editing `PROMPT_VERSION`, never by the prediction model itself.
-
-The stricter memory-recall protocol (hidden random code like `蓝莓海豹7392`, 30–50 unrelated turns, and why one failed recall does not prove history was unread) is documented in [docs/EXPERIMENT.md](./docs/EXPERIMENT.md) (Chinese).
-
-## ⌨️ Usage
-
-- **When ghost text appears**: master switch on + empty composer + the assistant reply has completed (about 1–3 s), or the first open of a session with a completed exchange while the open-session switch is on.
-- **`Tab`** fills the whole suggestion into the draft (editable, never sent). Accepting does not destroy it: clearing the draft brings the ghost back.
-- **`Esc`** (while its switch is on) discards the suggestion for this round.
-- **Typing** hides the ghost; the suggestion stays in memory and returns when the draft is cleared again.
-- **Sessions** are keyed by `sessionId` on both Host and Client; switching reuses each session's own suggestion without another model call.
-
-> [!IMPORTANT]
-> Ghost text is shown only in an **empty draft** (`conversation.input.placeholder`). Mid-sentence or cursor-position continuation is not supported.
-
-## ⚙️ Configuration
-
-Edit `config` in [cordis.patch.yml](./cordis.patch.yml) and restart DSH.
+Edit the existing `config` block in [cordis.patch.yml](./cordis.patch.yml) and fully restart DSH.
 
 | Key | Default | Meaning |
-|---|---|---|
-| `provider` | `auto` | LLM provider id. `auto` = the current session's provider first; or pin any provider registered in your DSH |
-| `model` | `auto` | Helper model id. `auto` = the current session's model first, otherwise a light text model from the catalog; or pin a concrete id (e.g. a cheaper small model) |
-| `maxOutputTokens` | `512` | Output cap per prediction; raise it for reasoning-heavy models |
-| `maxSuggestionChars` | `120` | Suggestion length cap (truncated) |
-| `maxInputChars` | `3600` | Total character budget for the recent rounds sent as input (labels included); more rounds never exceed this cap |
-| `contextTurns` | `1` | Initial context depth (1–5). The in-plugin round selector overrides it live (stored in browser localStorage); this only sets the starting value |
-| `memory` | `false` | Default for long-term memory; the in-plugin switch overrides it live |
-| `memoryChars` | `1600` | Extra character cap for the compressed memory block (header and labels included), only when memory is on |
-| `memoryRounds` | `30` | Maximum number of older rounds compressed into memory (taken before the recent N full rounds) |
-| `timeoutMs` | `25000` | Per-prediction-attempt deadline across candidate attempts (known explicit/session models are tried first; catalog lookup only happens lazily and is bounded by the remaining deadline/abort); recorded as `TIMEOUT` and still shown as a visible failure hint |
-| `priceInputPerM` | `0` | Input-token price per million tokens (also used for cache writes); `0` = no money estimate |
-| `priceOutputPerM` | `0` | Output-token price per million tokens; `0` = no money estimate |
-| `priceCacheReadPerM` | `0` | Cache-read-token price per million tokens; `0` falls back to `priceInputPerM` |
-| `currency` | `'¥'` | Currency symbol used for display and the stats `currency` field |
-| `statsFile` | `~/.dsh/composer-autocomplete-stats.json` when unset | Path of the numeric stats file; `false` or empty keeps stats in memory only |
+| :--- | :--- | :--- |
+| `provider` · `model` | `auto` | Try the session model first and consult the DSH catalog if needed |
+| `maxOutputTokens` | `512` | Output limit per candidate. Truncated responses stay hidden |
+| `maxSuggestionChars` | `120` | Maximum length of a suggestion |
+| `maxInputChars` | `3600` | Character budget for recent rounds |
+| `contextTurns` | `3` | Last 1–5 rounds. Saved preferences take priority |
+| `memory` | `true` | Include earlier excerpts. Saved preferences take priority |
+| `memoryChars` · `memoryRounds` | `600` · `6` | Total character and round limits for older excerpts |
+| `timeoutMs` | `25000` | Milliseconds shared by all attempts, including catalog lookup |
+| `priceInputPerM` · `priceOutputPerM` | `0` | Prices per million input and output tokens. Input includes cache writes. Estimates start off |
+| `priceCacheReadPerM` | `0` | Cache read price, defaults to the input rate |
+| `currency` | `¥` | Display currency |
+| `statsFile` | `~/.dsh/composer-autocomplete-stats.json` | Use `false` or an empty string for memory-only stats |
 
-The prompt version is the `PROMPT_VERSION` constant at the top of `index.js` (currently `V2.2`), not a YAML key; bump it together with prompt edits so stats buckets stay comparable.
-
-**Auto (default):** with `provider: auto` / `model: auto`, each prediction resolves candidates in this order:
-
-1. the model this session is actually using (from its `model/selection` / request headers, restored from the session log after a restart);
-2. if none is recorded, a light text model from the DSH model catalog (flash / mini style preferred; embeddings, speech and image models skipped).
-
-**Not a DeepSeek-account user, or want to pin a model?** As long as your DSH can chat, it has a usable model route. To pin one, set both keys in [cordis.patch.yml](./cordis.patch.yml) and restart DSH:
+Use registered DSH IDs to prefer a specific model. With both IDs set, the plugin can still fall back to the session model. One ID restricts candidates to matches for that field. Estimates depend on reported usage and may differ from your bill.
 
 ```yaml
 config:
-  provider: <your provider id>   # the id of the provider route in your DSH
-  model: <your model id>         # a model that provider can actually call
+  provider: <provider id>
+  model: <model id>
   maxOutputTokens: 512
 ```
 
-If a pinned model cannot be called (e.g. `deepseek-account` is not signed in on a friend's machine), the Host automatically tries the current session's model and other catalog candidates, up to 4 in total. An error is reported only when every candidate fails. API keys stay in your DSH provider settings; the plugin stores none. If you don't know your ids, check the model selector/settings in DSH — or simply leave `auto`.
+</details>
 
-## 🔒 Privacy & cost
+## Development
 
-- Only the **latest N rounds' plain text** (N = your chosen context depth, default 1, max 5) plus, only when enabled, the compressed older memory (user words + assistant gists, capped by `memoryChars`) is sent through DSH's own `ctx.llm` to the selected model (the session's model, your pinned model, or an auto-picked candidate). No reasoning, tool payloads, images or other sessions are sent, and contexts are never concatenated across sessions.
-- **Suggestions are never written to session logs** — they live in Host memory (up to 256 session states) and vanish on restart or when the master switch is turned off.
-- Preferences live in `localStorage['dsh-composer-autocomplete:prefs']` (`escDismiss`, `openSession`, `contextTurns`, `memory`); the master switch uses `…:enabled`. Key names stayed stable across renames so upgrades keep your settings.
-- **Stats store numbers only** — by default `~/.dsh/composer-autocomplete-stats.json` holds prediction/outcome counts, accept/edit/ignore/withdrawn counts, saved characters, latency sums and token counters (plus day/variant buckets); it contains **no prompts, suggestion text, user/assistant messages or session ids**, and can be cleared from the settings page at any time. Save failures and corrupt-file recovery are reported via `/stats.storage` and the panel.
-- **Usage counts**: with the master switch on, every completed reply starts one extra prediction attempt (with `auto`, up to 4 candidate models may be called during fallback); with the open-session switch on, each session's first open per DSH run starts one more attempt. Input tokens grow with the chosen context rounds and, when enabled, by up to `memoryChars` more; an abstained prediction still spends output tokens but is not retried on other models. Keep 1–2 rounds, leave memory off, pin a cheaper model or turn the master switch off to save.
-- **Error surfacing**: if all candidates fail or time out, the empty composer shows a short inline error (Esc dismisses it) and the ✨ button gets a red dot. Full state, outcome, latency, resolved model + source and error details are exposed by `GET /composer-autocomplete/status` and written to the DSH log. `ABSTAIN` never shows an error.
-
-## 🛠 Development
-
-Node.js 18+, no `npm install` needed.
+The host uses Node built-ins. The client uses React from DSH. Run these checks in the source directory with Node.js 18+.
 
 ```powershell
-node --check index.js
-node --check client.js
-node test/host.test.mjs
-node test/client-smoke.test.mjs
+npm run check
 npm test
 ```
 
-Architecture, event rules and HTTP routes: [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md). Experiment protocol and stats definitions: [docs/EXPERIMENT.md](./docs/EXPERIMENT.md) (both Chinese).
+Synthetic tests cover the host, client, stability, window synchronization, prediction boundaries and context. Prediction accuracy needs real-world evaluation.
 
-## 🌟 Origin
+[Architecture (中文)](./docs/ARCHITECTURE.md) · [Experiments (中文)](./docs/EXPERIMENT.md) · [Report an issue](https://github.com/xKahnx/dsh-codex-like-composer-autocomplete/issues) · [MIT](./LICENSE) © xKahnx
 
-Some changes grew out of a **ChatGPT text-prediction test** — an experiment in which ChatGPT took part in "guess the next line" comparisons and prompt reviews. The discussion there about scope of responsibility, abstention, separating stable habits from temporary formats, and preferring typed text as the voice sample fed into this plugin.
-
-## 📄 License
-
-[MIT](./LICENSE) © xKahnx
+<sub>A ChatGPT text-prediction experiment and prompt review informed how this plugin handles uncertainty and distinguishes typed text from accepted suggestions.</sub>

@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Codex Like Composer Autocomplete",
-    "description": "A ✨ toggle in the composer toolbar. When on, a helper model predicts your next message after each finished reply and shows it as ghost text in the empty composer; Tab accepts, Esc optionally dismisses; optional open-session prediction, 1–5 context rounds and compressed long-term memory; the model may abstain (NO_PREDICTION) with outcomes PREDICTED/ABSTAIN/TIMEOUT/ERROR; fine-grained provenance style weights prevent self-imitation, and prediction quality stats show acceptance rates, latency, tokens/cost and buckets by rounds/memory/prompt version. Switches and stats are right below on this page, and in Settings.",
+    "description": "Use ✨ to turn on suggestions in an empty composer. Tab fills an editable draft. Esc can dismiss it. The model should abstain when unsure. Predictions start off. Once enabled, the defaults include three recent rounds and excerpts from up to six earlier rounds in this session. You can adjust the depth or turn off excerpts. Predictions use additional model calls. See the settings and usage below.",
     "detail": "docs/DETAIL.en.md"
   }
 }
