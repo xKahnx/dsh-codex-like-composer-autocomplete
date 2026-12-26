@@ -2,7 +2,7 @@
 
 DeepSeek Harness（DSH）桌面插件。助手回复后，空输入框里会用一行灰字提示你可能想说的下一句。**按 <kbd>Tab</kbd> 只填入草稿，发送由你决定。**
 
-**[下载 v0.8.3 ZIP](https://github.com/xKahnx/dsh-codex-like-composer-autocomplete/releases/download/v0.8.3/dsh-codex-like-composer-autocomplete-0.8.3.zip)**　·　[安装指南](./docs/INSTALL.md)　·　[更新记录](https://github.com/xKahnx/dsh-codex-like-composer-autocomplete/releases)　·　[English](./README.en.md)
+**[下载 v0.8.3 ZIP](https://github.com/xKahnx/dsh-codex-like-composer-autocomplete/releases/download/v0.8.3/dsh-codex-like-composer-autocomplete-0.8.3.zip)**　·　[安装指南](./docs/INSTALL.md)　·　[更新记录](https://github.com/xKahnx/dsh-codex-like-composer-autocomplete/releases)　·　[English](./README.en.md)　·　[MITNC-1.0](#许可证)
 
 > 助手刚列出三条徒步路线，输入框里出现一句灰字。
 >
@@ -126,6 +126,14 @@ npm test
 
 合成用例覆盖宿主、客户端、稳定性、多窗口同步、预测边界和上下文。实际预测效果需在日常使用中评估。
 
-[架构与接口](./docs/ARCHITECTURE.md) · [对照实验](./docs/EXPERIMENT.md) · [反馈问题](https://github.com/xKahnx/dsh-codex-like-composer-autocomplete/issues) · [MIT](./LICENSE) © xKahnx
+[架构与接口](./docs/ARCHITECTURE.md) · [对照实验](./docs/EXPERIMENT.md) · [反馈问题](https://github.com/xKahnx/dsh-codex-like-composer-autocomplete/issues)
 
 <sub>关于何时留空、怎样区分手打内容与采纳建议的设计，参考了一次 ChatGPT 文本预测对照实验和提示词评审。</sub>
+
+## 许可证
+
+本项目采用 [MIT + NO CLAUDE（MITNC-1.0）](./LICENSE) © 2026 xKahnx。
+
+第 2 条不向 Anthropic、其关联方及条款列明的其他主体授予许可。独立用户为自己使用项目时，仍可自行选择工具，包括 Claude。这不会授予 Anthropic 保留代码、训练模型或进行评测的权利。再分发时请保留版权和许可声明，衍生作品也须遵守第 2 条。
+
+此变更适用于当前主分支。此前按 MIT 发布的副本（包括 [v0.8.3 下载包](https://github.com/xKahnx/dsh-codex-like-composer-autocomplete/releases/tag/v0.8.3)）保留随附的 MIT 许可。内嵌的 Lucide 星形图标沿用[上游许可](./docs/THIRD-PARTY.md)。

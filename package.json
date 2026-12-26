@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "description": "像 Codex 那样的输入框自动补全。根据最近 3 轮问答和本会话再早 6 轮的短记忆预测用户下一句，拿不准时留空。Tab 填进草稿，Esc 忽略。",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "icon": "./icon.svg",
   "exports": {
     ".": "./index.js",
